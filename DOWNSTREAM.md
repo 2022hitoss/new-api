@@ -339,6 +339,48 @@ signs in through Casdoor, whose userinfo returns `groups` such as
 - New files: `web/src/features/system-settings/auth/oidc-group-{mapping.ts,rule-dialog.tsx,sync-section.tsx}`
   and `auth/__tests__/oidc-group-sync-settings.test.tsx`.
 
+## Group model policy (2026-11-29)
+
+Each user group can be limited to some models, or kept off some models, with
+wildcards. System settings → Billing → new "Group Policies" page. Model lists
+are not filtered: the policy is only enforced when a request is made.
+
+- **Setting**: option `group_policy_setting.policies` (new package
+  `setting/group_policy_setting`), a JSON object
+  `{"<group>": {"allowed_models": [...], "denied_models": [...]}}`. It is kept
+  as a text field because the config loader merges JSON into struct fields
+  and would keep the policies of removed groups. Validated on save in
+  `model.validateOptionValue`: at most 100 groups, 500 patterns per list and
+  200 characters per pattern, no blank names or patterns. Groups are not
+  required to exist, so deleting a group ratio does not block later saves.
+- **Matching**: the key is the user's own group (`ContextKeyUserGroup`), not the
+  token group a request is routed through. Patterns ignore case. `*` matches
+  any run of characters, `/` included, and `?` matches one character. The raw
+  name, `FormatMatchingModelName` and `RoutingMatchModelName` (`@` modifiers
+  and reasoning suffixes removed) are all checked. A deny on any form wins.
+  With a non-empty allow list, some form must be listed. A group without a
+  policy may call every model. Compiled patterns are cached per stored value,
+  so an option synced from another node takes effect on its next request. An
+  unreadable stored value refuses every request with HTTP 500 rather than
+  letting it through.
+- **Enforcement**: `middleware.Distribute()` checks right after the model is
+  parsed and before the channel pin branch, so requests pinned to a channel
+  (`sk-xxx-<channel id>`, task plugins) are checked too. It returns HTTP 403
+  `distributor.group_model_forbidden`, which is not retried and leaves
+  channel health untouched. The Responses WebSocket checks every model a
+  session sends in `relay.checkResponsesWSModelAccess`. Requests with no
+  model, such as task fetches, are not checked.
+- Upstream files touched: `middleware/distributor.go` (one check),
+  `relay/responses_websocket.go` (one check), `model/option.go` (validation
+  hook), `i18n/keys.go` and `i18n/locales/*.yaml` (2 keys each),
+  `web/src/features/system-settings/{types.ts,billing/index.tsx,billing/section-registry.tsx}`,
+  `web/src/i18n/locales/*.json` (18 keys). Tests extend
+  `middleware/distributor_test.go` (`TestDistributeModelAvailability`) and
+  `relay/responses_websocket_test.go`.
+- New files: `setting/group_policy_setting/group_policy{,_test}.go`,
+  `web/src/features/system-settings/billing/group-polic{ies.ts,ies-section.tsx,y-dialog.tsx}`
+  and `billing/__tests__/group-policies-settings.test.tsx`.
+
 ## Merged upstream v1.0.0-rc.52 (2026-11-29)
 
 Manual merge of `QuantumNous/new-api` `v1.0.0-rc.52` (313 commits since

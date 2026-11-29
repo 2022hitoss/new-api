@@ -22,6 +22,8 @@ import (
 	"github.com/QuantumNous/new-api/relaykit/dto"
 	"github.com/QuantumNous/new-api/relaykit/types"
 	"github.com/QuantumNous/new-api/service"
+	"github.com/QuantumNous/new-api/setting/config"
+	"github.com/QuantumNous/new-api/setting/group_policy_setting"
 	"github.com/QuantumNous/new-api/setting/operation_setting"
 
 	"github.com/gin-gonic/gin"
@@ -136,6 +138,38 @@ func TestCheckResponsesWSModelAccessMatchesHTTPTokenLimits(t *testing.T) {
 			c.Request = httptest.NewRequest(http.MethodGet, "/v1/responses", nil)
 			common.SetContextKey(c, constant.ContextKeyTokenModelLimitEnabled, true)
 			common.SetContextKey(c, constant.ContextKeyTokenModelLimit, map[string]bool{"gpt-5.1": true})
+			apiErr := checkResponsesWSModelAccess(c, tc.model)
+			if tc.status == 0 {
+				assert.Nil(t, apiErr)
+				return
+			}
+			require.NotNil(t, apiErr)
+			assert.Equal(t, tc.status, apiErr.StatusCode)
+			assert.False(t, service.ShouldRetryRelayError(c, apiErr, 2))
+		})
+	}
+}
+
+// Each model a WebSocket session sends is checked against the user group
+// policy as well, so a persistent connection cannot switch to a denied model.
+func TestCheckResponsesWSModelAccessAppliesUserGroupPolicy(t *testing.T) {
+	require.NoError(t, i18n.Init())
+	require.NoError(t, config.GlobalConfig.LoadFromDB(map[string]string{group_policy_setting.PoliciesOptionKey: `{"student":{"denied_models":["gpt-5*"]}}`}))
+	t.Cleanup(func() {
+		require.NoError(t, config.GlobalConfig.LoadFromDB(map[string]string{group_policy_setting.PoliciesOptionKey: ""}))
+	})
+	for _, tc := range []struct {
+		group, model string
+		status       int
+	}{
+		{group: "student", model: "gpt-4o"},
+		{group: "default", model: "gpt-5.1"},
+		{group: "student", model: "gpt-5.1@thinking:on", status: http.StatusForbidden},
+	} {
+		t.Run(tc.group+"/"+tc.model, func(t *testing.T) {
+			c, _ := gin.CreateTestContext(httptest.NewRecorder())
+			c.Request = httptest.NewRequest(http.MethodGet, "/v1/responses", nil)
+			common.SetContextKey(c, constant.ContextKeyUserGroup, tc.group)
 			apiErr := checkResponsesWSModelAccess(c, tc.model)
 			if tc.status == 0 {
 				assert.Nil(t, apiErr)

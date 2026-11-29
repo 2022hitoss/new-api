@@ -25,6 +25,7 @@ import { PaymentSettingsSection } from '../integrations/payment-settings-section
 import { RatioSettingsCard } from '../models/ratio-settings-card'
 import type { BillingSettings } from '../types'
 import { createSectionRegistry } from '../utils/section-registry'
+import { GroupPoliciesSection } from './group-policies-section'
 import { PricingAutoSyncSettingsSection } from './pricing-auto-sync-settings-section'
 import { QuotaRefillSettingsSection } from './quota-refill-settings-section'
 
@@ -241,6 +242,13 @@ const BILLING_SECTIONS = [
           selfRefillTarget: settings['quota_refill_setting.self_refill_target'],
         }}
       />
+    ),
+  },
+  {
+    id: 'group-policies',
+    titleKey: 'Group Policies',
+    build: (settings: BillingSettings) => (
+      <GroupPoliciesSection value={settings['group_policy_setting.policies']} />
     ),
   },
 ] as const

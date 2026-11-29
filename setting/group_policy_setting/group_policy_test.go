@@ -1,0 +1,93 @@
+package group_policy_setting
+
+import (
+	"testing"
+
+	"github.com/QuantumNous/new-api/setting/config"
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+)
+
+func setPolicies(t *testing.T, raw string) {
+	t.Helper()
+	require.NoError(t, config.GlobalConfig.LoadFromDB(map[string]string{PoliciesOptionKey: raw}))
+	t.Cleanup(func() {
+		require.NoError(t, config.GlobalConfig.LoadFromDB(map[string]string{PoliciesOptionKey: ""}))
+	})
+}
+
+func TestValidateGroupPolicyOption(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		value string
+		ok    bool
+	}{
+		{name: "empty", value: "", ok: true},
+		{name: "no policies", value: "{}", ok: true},
+		{name: "allow and deny", value: `{"undergraduate":{"allowed_models":["gpt-*"],"denied_models":["*-pro"]}}`, ok: true},
+		{name: "not json", value: "[", ok: false},
+		{name: "array", value: `[{"allowed_models":["gpt-*"]}]`, ok: false},
+		{name: "empty group", value: `{" ":{"denied_models":["gpt-*"]}}`, ok: false},
+		{name: "blank pattern", value: `{"vip":{"denied_models":["  "]}}`, ok: false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			err := ValidateGroupPolicyOption(PoliciesOptionKey, tc.value)
+			if tc.ok {
+				assert.NoError(t, err)
+			} else {
+				assert.Error(t, err)
+			}
+		})
+	}
+	assert.NoError(t, ValidateGroupPolicyOption("group_policy_setting.other", "["), "other keys are not checked")
+}
+
+func TestModelAllowed(t *testing.T) {
+	setPolicies(t, `{
+		"undergraduate": {"allowed_models": ["gpt-4o*", "deepseek/*", "claude-?-haiku"], "denied_models": ["gpt-4o-realtime*"]},
+		"graduate": {"denied_models": ["*opus*", "claude-3-7-sonnet"]}
+	}`)
+	for _, tc := range []struct {
+		group, model string
+		allowed      bool
+	}{
+		{group: "default", model: "claude-opus-4", allowed: true},
+		{group: "undergraduate", model: "gpt-4o-mini", allowed: true},
+		{group: "undergraduate", model: "GPT-4O", allowed: true},
+		{group: "undergraduate", model: "deepseek/deepseek-r1", allowed: true},
+		{group: "undergraduate", model: "claude-3-haiku", allowed: true},
+		{group: "undergraduate", model: "claude-35-haiku", allowed: false},
+		{group: "undergraduate", model: "gpt-4o-realtime-preview", allowed: false},
+		{group: "undergraduate", model: "gpt-5", allowed: false},
+		{group: "graduate", model: "gpt-5", allowed: true},
+		{group: "graduate", model: "claude-opus-4-1", allowed: false},
+		{group: "graduate", model: "claude-3-7-sonnet-thinking", allowed: false},
+		{group: "graduate", model: "claude-3-7-sonnet@thinking:on", allowed: false},
+		{group: "undergraduate", model: "", allowed: true},
+	} {
+		t.Run(tc.group+"/"+tc.model, func(t *testing.T) {
+			allowed, err := ModelAllowed(tc.group, tc.model)
+			require.NoError(t, err)
+			assert.Equal(t, tc.allowed, allowed)
+		})
+	}
+}
+
+func TestModelAllowedFollowsSavedChanges(t *testing.T) {
+	setPolicies(t, `{"vip":{"denied_models":["gpt-5"]}}`)
+	allowed, err := ModelAllowed("vip", "gpt-5")
+	require.NoError(t, err)
+	assert.False(t, allowed)
+
+	setPolicies(t, `{}`)
+	allowed, err = ModelAllowed("vip", "gpt-5")
+	require.NoError(t, err)
+	assert.True(t, allowed)
+}
+
+func TestModelAllowedRefusesUnreadablePolicies(t *testing.T) {
+	setPolicies(t, `{"vip":`)
+	allowed, err := ModelAllowed("default", "gpt-5")
+	assert.Error(t, err)
+	assert.False(t, allowed)
+}

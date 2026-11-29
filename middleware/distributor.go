@@ -20,6 +20,7 @@ import (
 	"github.com/QuantumNous/new-api/relaykit/dto"
 	"github.com/QuantumNous/new-api/relaykit/types"
 	"github.com/QuantumNous/new-api/service"
+	"github.com/QuantumNous/new-api/setting/group_policy_setting"
 	"github.com/QuantumNous/new-api/setting/ratio_setting"
 
 	"github.com/MoeForge/moego/ojson"
@@ -48,6 +49,16 @@ func Distribute() func(c *gin.Context) {
 		modelRequest, shouldSelectChannel, err := getModelRequest(c)
 		if err != nil {
 			abortWithOpenAiMessage(c, invalidRequestStatus(err), i18n.T(c, i18n.MsgDistributorInvalidRequest, map[string]any{"Error": err.Error()}))
+			return
+		}
+		// The user group policy also binds requests pinned to a channel: it
+		// limits the user, not the route.
+		if allowed, err := group_policy_setting.ModelAllowed(common.GetContextKeyString(c, constant.ContextKeyUserGroup), modelRequest.Model); err != nil {
+			logger.LogError(c.Request.Context(), common.LogText("failed to read the group policies: %s", err.Error()))
+			abortWithOpenAiMessage(c, http.StatusInternalServerError, i18n.T(c, i18n.MsgDistributorGroupPolicyUnavailable))
+			return
+		} else if !allowed {
+			abortWithOpenAiMessage(c, http.StatusForbidden, i18n.T(c, i18n.MsgDistributorGroupModelForbidden, map[string]any{"Model": modelRequest.Model}))
 			return
 		}
 		_, pinned, _ := constraints.ResolvedPin()
