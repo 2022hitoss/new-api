@@ -22,6 +22,7 @@ import { BasicAuthSection } from './basic-auth-section'
 import { BotProtectionSection } from './bot-protection-section'
 import { CustomOAuthSection } from './custom-oauth/custom-oauth-section'
 import { OAuthSection } from './oauth-section'
+import { OIDCGroupSyncSection } from './oidc-group-sync-section'
 import { PasskeySection } from './passkey-section'
 
 const AUTH_SECTIONS = [
@@ -77,6 +78,13 @@ const AUTH_SECTIONS = [
           WeChatAccountQRCodeImageURL: settings.WeChatAccountQRCodeImageURL,
         }}
       />
+    ),
+  },
+  {
+    id: 'oidc-group-sync',
+    titleKey: 'OIDC Group Sync',
+    build: (settings: AuthSettings) => (
+      <OIDCGroupSyncSection value={settings['oidc.group_mapping']} />
     ),
   },
   {

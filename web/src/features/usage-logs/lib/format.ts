@@ -476,6 +476,7 @@ const AUDIT_TEMPLATES: Record<string, string> = {
   'user.binding_start': 'Account binding request',
   'user.binding_bind': 'Account binding',
   'user.binding_unbind': 'Account unlinking',
+  'user.group_sync': 'Group set to {{to}} by {{provider}}',
   'user.email_binding_resend': 'Email confirmation code resend',
 
   login: 'Logged in successfully via {{method}}',

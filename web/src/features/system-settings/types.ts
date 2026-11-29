@@ -180,6 +180,7 @@ export type AuthSettings = {
   'oidc.authorization_endpoint': string
   'oidc.token_endpoint': string
   'oidc.user_info_endpoint': string
+  'oidc.group_mapping': string
   TelegramOAuthEnabled: boolean
   'telegram.client_id': string
   'telegram.client_secret': string

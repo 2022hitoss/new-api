@@ -23,6 +23,9 @@ type OAuthUser struct {
 	DisplayName string
 	// Email is the email from the OAuth provider
 	Email string
+	// Group is the group the provider's group mapping sets; empty leaves the
+	// user's group as it is
+	Group string
 	// Extra contains any additional provider-specific data
 	Extra map[string]any
 }
@@ -34,6 +37,7 @@ const (
 	msgUserInfoEmpty = "{{provider}} returned empty user info, please check settings"
 	msgConnectFailed = "Unable to connect to {{provider}} server, please try again later"
 	msgGetUserFailed = "Failed to get user information"
+	msgGroupDenied   = "Your {{provider}} account is not in a group that may sign in"
 )
 
 // OAuthError represents a translatable OAuth error
