@@ -282,3 +282,34 @@ and applies the result.
   `models/upstream-ratio-sync{,-helpers}.ts(x)` changed because
   `getDefaultEndpointForChannel` moved into the helpers. Plus
   `web/src/features/system-info/constants.ts` and `web/src/i18n/locales/*.json`.
+
+## Merged upstream v1.0.0-rc.52 (2026-11-29)
+
+Manual merge of `QuantumNous/new-api` `v1.0.0-rc.52` (313 commits since
+`9c293e8c0`). The scheduled `sync-upstream.yml` could not do it: its push is
+rejected because the `UPSTREAM_SYNC_PAT` secret lacks the `workflow` scope, and
+the release had conflicts that auto-merge cannot resolve anyway.
+
+Upstream changes that affect the downstream features, and how they were adapted:
+
+- **Backend i18n**: web console messages are now English source text
+  (`common.NewMessage`, `common.ApiErrorT`, stored log content as
+  `[]*common.Message`) translated by the frontend. `i18n/keys.go` keeps only
+  messages for AI clients, emails and notifications. The downstream `i18n` keys
+  (`user.self_refill_not_eligible`, `pricing_sync.*`) are gone. Self refill,
+  monthly reset logs, price auto sync and user usage stats now use English keys
+  that exist in all seven `web/src/i18n/locales/*.json` files. Server log lines
+  go through `common.LogText`.
+- **Prompt sensitive-word check** moved from request policies into a request
+  plugin. `PrepareRequestBilling` keeps only the service_tier rejection, and the
+  request policy options/UI keep only the `service_tier_policy.*` keys.
+- **New contract lists**: a new downstream route or console page must also be
+  declared in these places, or the upstream tests fail:
+  - `middleware/access_token_routes.go`: personal access token scope, one entry
+    per panel route. Added `GET/POST /api/user/self/refill` (`wallet:*`),
+    `GET /api/data/users/usage` (`log:read`), and
+    `POST /api/ratio_sync/auto/run` (`option:write`).
+  - `pkg/jsplugin/host.go` `reservedRouteNamespaces` and `pluginkit/host.go`
+    `newAPIReservedKeys`: added `user-usage-stats`.
+- **Tooling**: the root module needs Go 1.26 and the frontend typecheck is
+  `bun check -b`, which needs bun >= 1.4.4.
