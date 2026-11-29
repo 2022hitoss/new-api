@@ -11,7 +11,6 @@ import (
 
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/constant"
-	"github.com/QuantumNous/new-api/i18n"
 	"github.com/QuantumNous/new-api/model"
 	"github.com/QuantumNous/new-api/relaykit/dto"
 	"github.com/QuantumNous/new-api/service"
@@ -80,7 +79,7 @@ func (pricingAutoSyncHandler) Run(ctx context.Context, task *model.SystemTask, r
 // independent of whether the schedule is enabled.
 func TriggerPricingAutoSync(c *gin.Context) {
 	if len(operation_setting.GetPricingAutoSyncSetting().Sources) == 0 {
-		common.ApiErrorI18n(c, i18n.MsgPricingSyncNoSources)
+		common.ApiErrorT(c, "No price sync sources are configured")
 		return
 	}
 	task, created, err := service.EnqueueSystemTask(model.SystemTaskTypePricingAutoSync, nil)
@@ -89,10 +88,8 @@ func TriggerPricingAutoSync(c *gin.Context) {
 		return
 	}
 	if !created {
-		c.JSON(http.StatusConflict, gin.H{
-			"success": false,
-			"message": i18n.T(c, i18n.MsgPricingSyncTaskRunning),
-			"data":    gin.H{"task_id": task.TaskID, "status": task.Status, "type": task.Type},
+		common.ApiErrorStatus(c, http.StatusConflict, common.NewMessage("A price sync task is already running or waiting"), gin.H{
+			"data": gin.H{"task_id": task.TaskID, "status": task.Status, "type": task.Type},
 		})
 		return
 	}
@@ -125,7 +122,7 @@ func runPricingAutoSync(ctx context.Context) (*pricingAutoSyncSummary, error) {
 	if err := model.UpdateModelPricing(changes); err != nil {
 		return summary, err
 	}
-	common.SysLog(fmt.Sprintf("pricing auto sync updated %d models", len(changes)))
+	common.SysLog(common.LogText("pricing auto sync updated %d models", len(changes)))
 	return summary, nil
 }
 

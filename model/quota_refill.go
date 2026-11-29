@@ -3,7 +3,6 @@ package model
 import (
 	"context"
 	"errors"
-	"fmt"
 	"slices"
 
 	"github.com/QuantumNous/new-api/common"
@@ -55,7 +54,7 @@ func SelfRefillUserQuota(userID, threshold, target int) (*UserQuotaAdjustment, e
 
 	// Apply only the committed difference, preserving outstanding reservations.
 	if err := cacheIncrUserQuota(userID, int64(adjustment.After)-int64(adjustment.Before)); err != nil {
-		common.SysError(fmt.Sprintf("failed to sync self refill for user %d: %s", userID, err))
+		common.SysError(common.LogText("failed to sync self refill for user %d: %s", userID, err))
 	}
 	return &adjustment, nil
 }
@@ -85,7 +84,7 @@ func ResetGroupQuotas(ctx context.Context, groupQuota map[string]int, period str
 	for _, group := range groups {
 		quota := groupQuota[group]
 		if quota < 0 || quota > common.MaxWalletQuota {
-			common.SysError(fmt.Sprintf("monthly quota reset skipped group %q: quota %d out of range", group, quota))
+			common.SysError(common.LogText("monthly quota reset skipped group %q: quota %d out of range", group, quota))
 			continue
 		}
 		summary.Groups = append(summary.Groups, group)
@@ -112,7 +111,7 @@ func ResetGroupQuotas(ctx context.Context, groupQuota map[string]int, period str
 				if err != nil {
 					summary.FailedCount++
 					summary.FailedUserIDs = append(summary.FailedUserIDs, userID)
-					common.SysError(fmt.Sprintf("monthly quota reset failed for user %d (group %q): %s", userID, group, err))
+					common.SysError(common.LogText("monthly quota reset failed for user %d (group %q): %s", userID, group, err))
 					continue
 				}
 				if adjustment.Before == adjustment.After {
@@ -120,7 +119,7 @@ func ResetGroupQuotas(ctx context.Context, groupQuota map[string]int, period str
 					continue
 				}
 				summary.ResetCount++
-				RecordLog(userID, LogTypeSystem, fmt.Sprintf("月度额度重置（%s，分组 %s）：%s -> %s", period, group, logger.LogQuota(adjustment.Before), logger.LogQuota(adjustment.After)))
+				RecordLog(userID, LogTypeSystem, common.NewMessage("Monthly quota reset ({{period}}, group {{group}}): {{before}} -> {{after}}", map[string]any{"period": period, "group": group, "before": logger.FormatQuota(adjustment.Before), "after": logger.FormatQuota(adjustment.After)}))
 			}
 			if len(userIDs) < groupQuotaResetBatchSize {
 				break
