@@ -1287,6 +1287,60 @@ func GetUserEmail(id int) (email string, err error) {
 	return email, err
 }
 
+// IdentityProviderGroupSync is the outcome of setting the group an identity
+// provider assigned at sign-in.
+type IdentityProviderGroupSync struct {
+	Previous string
+	// Applied is true when the user's group changed.
+	Applied bool
+	// Deferred is true when an active subscription that upgraded the group
+	// holds it; the assigned group became the group it reverts to instead.
+	Deferred bool
+}
+
+// SyncUserGroupFromIdentityProvider sets the group an identity provider
+// assigned. While a subscription that upgraded the group is active, the user
+// keeps the upgraded group and the assigned one replaces the group the
+// subscription restores when it ends, so the expiry lands on the provider's
+// current group.
+func SyncUserGroupFromIdentityProvider(userId int, group string) (*IdentityProviderGroupSync, error) {
+	if userId <= 0 || group == "" {
+		return nil, errors.New("invalid identity provider group sync")
+	}
+	result := &IdentityProviderGroupSync{}
+	err := DB.Transaction(func(tx *gorm.DB) error {
+		previous, err := getUserGroupByIdTx(tx, userId)
+		if err != nil {
+			return err
+		}
+		result.Previous = previous
+		const activeUpgrade = "user_id = ? AND status = ? AND end_time > ? AND upgrade_group <> ''"
+		now := common.GetTimestamp()
+		var activeUpgrades int64
+		if err := tx.Model(&UserSubscription{}).Where(activeUpgrade, userId, "active", now).Count(&activeUpgrades).Error; err != nil {
+			return err
+		}
+		if activeUpgrades > 0 {
+			result.Deferred = true
+			return tx.Model(&UserSubscription{}).Where(activeUpgrade, userId, "active", now).Update("prev_user_group", group).Error
+		}
+		if previous == group {
+			return nil
+		}
+		result.Applied = true
+		return tx.Model(&User{}).Where("id = ?", userId).Update("group", group).Error
+	})
+	if err != nil {
+		return nil, err
+	}
+	if result.Applied {
+		if err := RefreshUserGroupCache(userId); err != nil {
+			common.SysError(common.LogText("failed to refresh user group cache after identity provider group sync for user %d: %v", userId, err))
+		}
+	}
+	return result, nil
+}
+
 // GetUserGroup gets group from Redis first, falls back to DB if needed
 func GetUserGroup(id int, fromDB bool) (group string, err error) {
 	defer func() {

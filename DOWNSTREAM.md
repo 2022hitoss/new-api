@@ -291,6 +291,54 @@ and applies the result.
   `getDefaultEndpointForChannel` moved into the helpers. Plus
   `web/src/features/system-info/constants.ts` and `web/src/i18n/locales/*.json`.
 
+## OIDC group sync (2026-11-29)
+
+The built-in OIDC login sets the user's group from a userinfo claim at every
+sign-in, so the identity provider stays the source of truth for the group.
+System settings → Authentication → new "OIDC Group Sync" page. Production
+signs in through Casdoor, whose userinfo returns `groups` such as
+`["HACG/master_doctor"]`.
+
+- **Setting**: option `oidc.group_mapping` (field `GroupMapping` of
+  `system_setting.OIDCSettings`), JSON
+  `{enabled, claim, rules: [{value, group}], default_group, deny_unmapped}`.
+  `claim` is a gjson path; its value is a string or an array of strings.
+  Rules are tried in order and the first rule whose value the claim holds sets
+  the group. When none matches, `default_group` is set if given. Otherwise
+  `deny_unmapped` rejects the sign-in, or the group is left as it is.
+  Validated on save in `model.validateOptionValue`: claim required, every group
+  must exist in the group ratios, claim values unique, at most 100 rules. A
+  rule whose group was deleted later is skipped at sign-in.
+- **Flow**: `oauth/oidc.go` reads the group from the userinfo response this
+  server fetched with the access token. The ID token is not read, because it
+  is not verified. `OAuthUser.Group` carries the result to
+  `controller.findOrCreateOAuthUser`:
+  - A new user is created in that group, in the same transaction as the binding.
+  - An existing user goes through `model.SyncUserGroupFromIdentityProvider`.
+    It locks the user row, updates the group only when it changed, then
+    refreshes the user cache. The auth version is not bumped, the same as
+    subscription group changes.
+  - Each applied change writes a `user.group_sync` security audit row.
+- **Subscriptions**: while an active subscription with `upgrade_group` holds
+  the user, the group is not changed. The provider group is written to those
+  subscriptions' `prev_user_group`, so the expiry reverts to it.
+- **Limits**: the bind flow and other login methods do not sync. API keys keep
+  working with the current group until the user next signs in through OIDC.
+  There is no refresh token, so there is no background sync. The custom OAuth
+  providers (`GenericOAuthProvider`) do not support this yet.
+- Upstream files touched: `oauth/oidc.go` (userinfo now read with
+  `common.Unmarshal`), `oauth/types.go`, `controller/oauth.go`,
+  `controller/audit.go` (1 template), `model/user.go` (1 function),
+  `model/option.go` (validation hook), `setting/system_setting/oidc.go`.
+  Tests extend `oauth/oidc_test.go`, `setting/system_setting/oidc_test.go` and
+  `model/user_update_test.go`. Frontend:
+  `web/src/features/system-settings/{types.ts,auth/index.tsx,auth/section-registry.tsx}`,
+  `web/src/features/usage-logs/lib/format.ts` (1 audit label), and
+  `web/src/i18n/locales/*.json` (30 keys; the sync re-sorted earlier
+  downstream keys into place).
+- New files: `web/src/features/system-settings/auth/oidc-group-{mapping.ts,rule-dialog.tsx,sync-section.tsx}`
+  and `auth/__tests__/oidc-group-sync-settings.test.tsx`.
+
 ## Merged upstream v1.0.0-rc.52 (2026-11-29)
 
 Manual merge of `QuantumNous/new-api` `v1.0.0-rc.52` (313 commits since

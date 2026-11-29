@@ -416,6 +416,16 @@ func findOrCreateOAuthUser(c *gin.Context, provider oauth.Provider, oauthUser *o
 		if user.Id == 0 {
 			return nil, nil, &OAuthUserDeletedError{}
 		}
+		if oauthUser.Group != "" {
+			sync, err := model.SyncUserGroupFromIdentityProvider(user.Id, oauthUser.Group)
+			if err != nil {
+				return nil, nil, err
+			}
+			if sync.Applied {
+				user.Group = oauthUser.Group
+				recordIdentityProviderGroupAudit(c, user, provider, sync.Previous)
+			}
+		}
 		return user, nil, nil
 	}
 
@@ -510,6 +520,9 @@ func findOrCreateOAuthUser(c *gin.Context, provider oauth.Provider, oauthUser *o
 	}
 	user.Role = common.RoleCommonUser
 	user.Status = common.UserStatusEnabled
+	if oauthUser.Group != "" {
+		user.Group = oauthUser.Group
+	}
 
 	// Handle affiliate code
 	inviterId := 0
@@ -575,8 +588,21 @@ func findOrCreateOAuthUser(c *gin.Context, provider oauth.Provider, oauthUser *o
 		// Perform post-transaction tasks
 		user.FinalizeOAuthUserCreation(inviterId)
 	}
+	if oauthUser.Group != "" {
+		recordIdentityProviderGroupAudit(c, user, provider, "")
+	}
 
 	return user, nil, nil
+}
+
+// recordIdentityProviderGroupAudit records a group an identity provider's
+// group mapping set at sign-in. No session exists yet, so the row carries the
+// user's own role instead of the request context.
+func recordIdentityProviderGroupAudit(c *gin.Context, user *model.User, provider oauth.Provider, previous string) {
+	params := map[string]any{"provider": provider.GetName(), "from": previous, "to": user.Group}
+	model.RecordOperationAuditLog(user.Id, user.Role, auditContentEN("user.group_sync", params), c.ClientIP(), "user.group_sync", params, nil, &model.AuditRequestInfo{
+		Method: c.Request.Method, Route: c.FullPath(), Path: c.FullPath(), Status: http.StatusOK, Success: true,
+	}, c)
 }
 
 // recordLegacyGitHubBindingAudit records the outcome of a legacy GitHub binding

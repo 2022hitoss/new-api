@@ -682,3 +682,77 @@ func TestValidateAuthSessionWithTxChecksAccessTokenIdentity(t *testing.T) {
 		})
 	}
 }
+
+func TestSyncUserGroupFromIdentityProvider(t *testing.T) {
+	now := common.GetTimestamp()
+	tests := []struct {
+		name         string
+		currentGroup string
+		subscription *UserSubscription
+		wantGroup    string
+		wantResult   IdentityProviderGroupSync
+		wantRevertTo string
+	}{
+		{
+			name:         "changed group is applied",
+			currentGroup: "default",
+			wantGroup:    "graduate",
+			wantResult:   IdentityProviderGroupSync{Previous: "default", Applied: true},
+		},
+		{
+			name:         "same group is left alone",
+			currentGroup: "graduate",
+			wantGroup:    "graduate",
+			wantResult:   IdentityProviderGroupSync{Previous: "graduate"},
+		},
+		{
+			name:         "active upgrade keeps the upgraded group and takes the provider group as revert target",
+			currentGroup: "vip",
+			subscription: &UserSubscription{Status: "active", EndTime: now + 3600, UpgradeGroup: "vip", PrevUserGroup: "default"},
+			wantGroup:    "vip",
+			wantResult:   IdentityProviderGroupSync{Previous: "vip", Deferred: true},
+			wantRevertTo: "graduate",
+		},
+		{
+			name:         "expired upgrade does not hold the group",
+			currentGroup: "default",
+			subscription: &UserSubscription{Status: "active", EndTime: now - 60, UpgradeGroup: "vip", PrevUserGroup: "default"},
+			wantGroup:    "graduate",
+			wantResult:   IdentityProviderGroupSync{Previous: "default", Applied: true},
+			wantRevertTo: "default",
+		},
+		{
+			name:         "subscription without an upgrade does not hold the group",
+			currentGroup: "default",
+			subscription: &UserSubscription{Status: "active", EndTime: now + 3600},
+			wantGroup:    "graduate",
+			wantResult:   IdentityProviderGroupSync{Previous: "default", Applied: true},
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			setupUserUpdateTestState(t)
+			user := createUserBindTestUser(t)
+			require.NoError(t, DB.Model(&User{}).Where("id = ?", user.Id).Update("group", tt.currentGroup).Error)
+			if tt.subscription != nil {
+				tt.subscription.UserId = user.Id
+				tt.subscription.PlanId = 1
+				tt.subscription.StartTime = now - 7200
+				require.NoError(t, DB.Create(tt.subscription).Error)
+			}
+
+			result, err := SyncUserGroupFromIdentityProvider(user.Id, "graduate")
+			require.NoError(t, err)
+			assert.Equal(t, tt.wantResult, *result)
+
+			group, err := GetUserGroup(user.Id, true)
+			require.NoError(t, err)
+			assert.Equal(t, tt.wantGroup, group)
+			if tt.subscription != nil {
+				var stored UserSubscription
+				require.NoError(t, DB.First(&stored, tt.subscription.Id).Error)
+				assert.Equal(t, tt.wantRevertTo, stored.PrevUserGroup)
+			}
+		})
+	}
+}

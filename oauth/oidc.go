@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"io"
 	"net/http"
 	"net/url"
 	"strings"
@@ -14,6 +15,7 @@ import (
 	"github.com/QuantumNous/new-api/model"
 	"github.com/QuantumNous/new-api/setting/system_setting"
 	"github.com/gin-gonic/gin"
+	"github.com/tidwall/gjson"
 )
 
 func init() {
@@ -135,9 +137,13 @@ func (p *OIDCProvider) GetUserInfo(ctx context.Context, token *OAuthToken) (*OAu
 		return nil, NewOAuthError(common.NewMessage(msgGetUserFailed))
 	}
 
-	var oidcUser oidcUser
-	err = json.NewDecoder(res.Body).Decode(&oidcUser)
+	body, err := io.ReadAll(res.Body)
 	if err != nil {
+		logger.LogError(ctx, common.LogText("[OAuth-OIDC] GetUserInfo read body error: %s", err.Error()))
+		return nil, err
+	}
+	var oidcUser oidcUser
+	if err = common.Unmarshal(body, &oidcUser); err != nil {
 		logger.LogError(ctx, common.LogText("[OAuth-OIDC] GetUserInfo decode error: %s", err.Error()))
 		return nil, err
 	}
@@ -149,12 +155,41 @@ func (p *OIDCProvider) GetUserInfo(ctx context.Context, token *OAuthToken) (*OAu
 
 	logger.LogDebug(ctx, "[OAuth-OIDC] GetUserInfo success: sub=%s, username=%s, name=%s, email=%s", oidcUser.OpenID, oidcUser.PreferredUsername, oidcUser.Name, oidcUser.Email)
 
-	return &OAuthUser{
+	user := &OAuthUser{
 		ProviderUserID: oidcUser.OpenID,
 		Username:       oidcUser.PreferredUsername,
 		DisplayName:    oidcUser.Name,
 		Email:          oidcUser.Email,
-	}, nil
+	}
+
+	// The group comes only from the userinfo response, which this server
+	// fetched itself with the access token; the unverified ID token is not read.
+	mapping, err := system_setting.ParseOIDCGroupMapping(settings.GroupMapping)
+	if err != nil {
+		logger.LogError(ctx, common.LogText("[OAuth-OIDC] invalid group mapping: %s", err.Error()))
+		return nil, NewOAuthErrorWithRaw(common.NewMessage(msgGetUserFailed), "invalid group mapping configuration")
+	}
+	if !mapping.Enabled {
+		return user, nil
+	}
+	var claimValues []string
+	claim := gjson.GetBytes(body, mapping.Claim)
+	if claim.IsArray() {
+		for _, item := range claim.Array() {
+			if value := item.String(); value != "" {
+				claimValues = append(claimValues, value)
+			}
+		}
+	} else if value := claim.String(); value != "" {
+		claimValues = append(claimValues, value)
+	}
+	group, ok := mapping.Resolve(claimValues)
+	if !ok && mapping.DenyUnmapped {
+		logger.LogWarn(ctx, common.LogText("[OAuth-OIDC] sign-in denied by group mapping: sub=%s, %s=%v", oidcUser.OpenID, mapping.Claim, claimValues))
+		return nil, NewOAuthError(common.NewMessage(msgGroupDenied, map[string]any{"provider": p.GetName()}))
+	}
+	user.Group = group
+	return user, nil
 }
 
 func (p *OIDCProvider) IsUserIDTaken(providerUserID string) bool {
