@@ -10,6 +10,7 @@ import (
 
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/constant"
+	"github.com/QuantumNous/new-api/i18n"
 	openaichannel "github.com/QuantumNous/new-api/relay/channel/openai"
 	relaycommon "github.com/QuantumNous/new-api/relay/common"
 	relayconstant "github.com/QuantumNous/new-api/relay/constant"
@@ -281,6 +282,7 @@ func TestApplySystemPromptIfNeededSkipsToolLoadingMessages(t *testing.T) {
 }
 
 func TestPrepareRequestBillingRejectsBlockedServiceTier(t *testing.T) {
+	require.NoError(t, i18n.Init())
 	policy := operation_setting.GetServiceTierPolicySetting()
 	previous := *policy
 	t.Cleanup(func() { *policy = previous })

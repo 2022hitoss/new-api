@@ -1,8 +1,6 @@
 package model
 
 import (
-	"errors"
-
 	"github.com/QuantumNous/new-api/common"
 
 	"github.com/samber/lo"
@@ -45,8 +43,8 @@ func GetUserUsageStats(startTimestamp int64, endTimestamp int64) ([]UserUsageSta
 
 	stats := make([]UserUsageStat, 0)
 	if err := tx.Group("user_id").Order("user_id").Scan(&stats).Error; err != nil {
-		common.SysError("failed to query user usage stats: " + err.Error())
-		return nil, errors.New("查询用户用量统计失败")
+		common.SysError(common.LogText("failed to query user usage stats: %s", err.Error()))
+		return nil, common.NewMessage("Failed to query user usage statistics")
 	}
 
 	userIds := lo.Map(stats, func(stat UserUsageStat, _ int) int { return stat.UserId })
@@ -54,8 +52,8 @@ func GetUserUsageStats(startTimestamp int64, endTimestamp int64) ([]UserUsageSta
 	for _, chunk := range lo.Chunk(userIds, 500) {
 		var users []User
 		if err := DB.Unscoped().Select("id", "username", "display_name").Where("id IN ?", chunk).Find(&users).Error; err != nil {
-			common.SysError("failed to query users for usage stats: " + err.Error())
-			return nil, errors.New("查询用户用量统计失败")
+			common.SysError(common.LogText("failed to query users for usage stats: %s", err.Error()))
+			return nil, common.NewMessage("Failed to query user usage statistics")
 		}
 		for _, user := range users {
 			usersById[user.Id] = user

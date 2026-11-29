@@ -3,11 +3,9 @@ package controller
 import (
 	"context"
 	"errors"
-	"fmt"
 	"time"
 
 	"github.com/QuantumNous/new-api/common"
-	"github.com/QuantumNous/new-api/i18n"
 	"github.com/QuantumNous/new-api/logger"
 	"github.com/QuantumNous/new-api/model"
 	"github.com/QuantumNous/new-api/setting/operation_setting"
@@ -24,7 +22,7 @@ func GetSelfRefillInfo(c *gin.Context) {
 	}
 	quota, err := model.GetUserQuota(c.GetInt("id"), true)
 	if err != nil {
-		common.ApiErrorI18n(c, i18n.MsgDatabaseError)
+		common.ApiErrorT(c, "Database error, please contact the administrator")
 		return
 	}
 	common.ApiSuccess(c, gin.H{
@@ -41,21 +39,21 @@ func GetSelfRefillInfo(c *gin.Context) {
 func SelfRefill(c *gin.Context) {
 	setting := operation_setting.GetQuotaRefillSetting()
 	if !setting.SelfRefillEnabled {
-		common.ApiErrorI18n(c, i18n.MsgFeatureDisabled)
+		common.ApiErrorT(c, "This feature is not enabled")
 		return
 	}
 	userId := c.GetInt("id")
 	adjustment, err := model.SelfRefillUserQuota(userId, setting.SelfRefillThreshold, setting.SelfRefillTarget)
 	if err != nil {
 		if errors.Is(err, model.ErrSelfRefillNotEligible) {
-			common.ApiErrorI18n(c, i18n.MsgSelfRefillNotEligible)
+			common.ApiErrorT(c, "Your balance is not below the refill threshold")
 			return
 		}
-		logger.LogError(c.Request.Context(), fmt.Sprintf("self refill failed for user %d: %v", userId, err))
-		common.ApiErrorI18n(c, i18n.MsgOperationFailed)
+		logger.LogError(c.Request.Context(), common.LogText("self refill failed for user %d: %v", userId, err))
+		common.ApiErrorT(c, "Operation failed")
 		return
 	}
-	model.RecordLog(userId, model.LogTypeTopup, fmt.Sprintf("自助补充额度：%s -> %s", logger.LogQuota(adjustment.Before), logger.LogQuota(adjustment.After)))
+	model.RecordLog(userId, model.LogTypeTopup, common.NewMessage("Self refill: {{before}} -> {{after}}", map[string]any{"before": logger.FormatQuota(adjustment.Before), "after": logger.FormatQuota(adjustment.After)}))
 	common.ApiSuccess(c, gin.H{
 		"before": adjustment.Before,
 		"after":  adjustment.After,
