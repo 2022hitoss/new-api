@@ -7,23 +7,68 @@ import (
 
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/logger"
+	"github.com/QuantumNous/new-api/setting/group_policy_setting"
 	"gorm.io/gorm"
 )
 
-var ErrSelfRefillNotEligible = errors.New("self refill not eligible")
+var (
+	ErrSelfRefillNotEligible  = errors.New("self refill not eligible")
+	ErrSelfRefillDisabled     = errors.New("self refill disabled")
+	ErrSelfRefillLimitReached = errors.New("self refill monthly limit reached")
+)
 
 const groupQuotaResetBatchSize = 200
 
-// SelfRefillUserQuota sets the user's wallet to target when, and only when, the
-// balance is still below threshold. The eligibility check runs inside the
-// row-locked transaction, and the UPDATE is guarded by the balance it observed
-// (SQLite acquires no row lock), so concurrent requests cannot refill twice.
-func SelfRefillUserQuota(userID, threshold, target int) (*UserQuotaAdjustment, error) {
-	if userID <= 0 || threshold < 0 || target < 0 {
-		return nil, ErrInvalidUserQuotaAdjustment
+// SelfRefillUsage counts a user's self refills in one calendar month, so the
+// group policy can cap them.
+type SelfRefillUsage struct {
+	Id           int    `json:"id"`
+	UserId       int    `json:"user_id" gorm:"not null;uniqueIndex:idx_self_refill_usage_user_period,priority:1"`
+	Period       string `json:"period" gorm:"type:varchar(7);not null;uniqueIndex:idx_self_refill_usage_user_period,priority:2"` // YYYY-MM, server time
+	ClaimCount   int    `json:"claim_count" gorm:"not null;default:0"`
+	ClaimedQuota int    `json:"claimed_quota" gorm:"not null;default:0"` // quota added by refills this period
+	UpdatedAt    int64  `json:"updated_at" gorm:"bigint"`
+}
+
+// GetSelfRefillUsage returns the user's usage in period; a period without
+// refills is a zero usage.
+func GetSelfRefillUsage(userID int, period string) (SelfRefillUsage, error) {
+	usage := SelfRefillUsage{UserId: userID, Period: period}
+	err := DB.Where("user_id = ? AND period = ?", userID, period).Limit(1).Find(&usage).Error
+	return usage, err
+}
+
+// SelfRefillBalance returns the balance a refill under rule would set, or why
+// the refill is not allowed. A monthly quota limit can lower the balance below
+// the rule's target.
+func SelfRefillBalance(rule group_policy_setting.SelfRefillRule, quota int, usage SelfRefillUsage) (int, error) {
+	if !rule.Enabled {
+		return 0, ErrSelfRefillDisabled
 	}
-	if target > common.MaxWalletQuota {
-		return nil, ErrWalletQuotaLimitExceeded
+	if quota >= rule.Threshold || quota >= rule.Target {
+		return 0, ErrSelfRefillNotEligible
+	}
+	if rule.MonthlyCountLimit > 0 && usage.ClaimCount >= rule.MonthlyCountLimit {
+		return 0, ErrSelfRefillLimitReached
+	}
+	if rule.MonthlyQuotaLimit <= 0 {
+		return rule.Target, nil
+	}
+	remaining := rule.MonthlyQuotaLimit - usage.ClaimedQuota
+	if remaining <= 0 {
+		return 0, ErrSelfRefillLimitReached
+	}
+	return min(rule.Target, quota+remaining), nil
+}
+
+// SelfRefillUserQuota refills the user's wallet under the self refill rule of
+// the user's group and records the refill in the usage of period. The rule is
+// resolved from the group read under the row lock, and the UPDATE is guarded
+// by the balance it observed (SQLite acquires no row lock), so concurrent
+// requests cannot refill twice or overrun a monthly limit.
+func SelfRefillUserQuota(userID int, period string) (*UserQuotaAdjustment, error) {
+	if userID <= 0 || period == "" {
+		return nil, ErrInvalidUserQuotaAdjustment
 	}
 
 	var adjustment UserQuotaAdjustment
@@ -35,17 +80,39 @@ func SelfRefillUserQuota(userID, threshold, target int) (*UserQuotaAdjustment, e
 		if user.Status != common.UserStatusEnabled {
 			return gorm.ErrRecordNotFound
 		}
-		if user.Quota >= threshold || user.Quota >= target {
-			return ErrSelfRefillNotEligible
+		usage := SelfRefillUsage{UserId: userID, Period: period}
+		if err := tx.Where("user_id = ? AND period = ?", userID, period).Limit(1).Find(&usage).Error; err != nil {
+			return err
 		}
-		result := tx.Model(&User{}).Where("id = ? AND quota = ?", userID, user.Quota).Update("quota", target)
+		after, err := SelfRefillBalance(group_policy_setting.SelfRefillRuleFor(user.Group), user.Quota, usage)
+		if err != nil {
+			return err
+		}
+		if after > common.MaxWalletQuota {
+			return ErrWalletQuotaLimitExceeded
+		}
+		result := tx.Model(&User{}).Where("id = ? AND quota = ?", userID, user.Quota).Update("quota", after)
 		if result.Error != nil {
 			return result.Error
 		}
 		if result.RowsAffected != 1 {
 			return ErrSelfRefillNotEligible
 		}
-		adjustment = UserQuotaAdjustment{UserID: user.Id, Username: user.Username, Before: user.Quota, After: target}
+		added := after - user.Quota
+		now := common.GetTimestamp()
+		if usage.Id == 0 {
+			usage.ClaimCount, usage.ClaimedQuota, usage.UpdatedAt = 1, added, now
+			if err := tx.Create(&usage).Error; err != nil {
+				return err
+			}
+		} else if err := tx.Model(&SelfRefillUsage{}).Where("id = ?", usage.Id).Updates(map[string]any{
+			"claim_count":   gorm.Expr("claim_count + 1"),
+			"claimed_quota": gorm.Expr("claimed_quota + ?", added),
+			"updated_at":    now,
+		}).Error; err != nil {
+			return err
+		}
+		adjustment = UserQuotaAdjustment{UserID: user.Id, Username: user.Username, Before: user.Quota, After: after}
 		return nil
 	})
 	if err != nil {

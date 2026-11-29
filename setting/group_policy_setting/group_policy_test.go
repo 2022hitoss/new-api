@@ -4,6 +4,7 @@ import (
 	"testing"
 
 	"github.com/QuantumNous/new-api/setting/config"
+	"github.com/QuantumNous/new-api/setting/operation_setting"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -29,6 +30,11 @@ func TestValidateGroupPolicyOption(t *testing.T) {
 		{name: "array", value: `[{"allowed_models":["gpt-*"]}]`, ok: false},
 		{name: "empty group", value: `{" ":{"denied_models":["gpt-*"]}}`, ok: false},
 		{name: "blank pattern", value: `{"vip":{"denied_models":["  "]}}`, ok: false},
+		{name: "self refill", value: `{"vip":{"self_refill":{"enabled":true,"threshold":10,"target":100,"monthly_count_limit":3,"monthly_quota_limit":500}}}`, ok: true},
+		{name: "self refill off ignores target", value: `{"vip":{"self_refill":{"enabled":false}}}`, ok: true},
+		{name: "self refill target not above threshold", value: `{"vip":{"self_refill":{"enabled":true,"threshold":100,"target":100}}}`, ok: false},
+		{name: "self refill negative limit", value: `{"vip":{"self_refill":{"enabled":true,"threshold":10,"target":100,"monthly_quota_limit":-1}}}`, ok: false},
+		{name: "self refill too many refills", value: `{"vip":{"self_refill":{"enabled":true,"threshold":10,"target":100,"monthly_count_limit":10001}}}`, ok: false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			err := ValidateGroupPolicyOption(PoliciesOptionKey, tc.value)
@@ -90,4 +96,24 @@ func TestModelAllowedRefusesUnreadablePolicies(t *testing.T) {
 	allowed, err := ModelAllowed("default", "gpt-5")
 	assert.Error(t, err)
 	assert.False(t, allowed)
+}
+
+func TestSelfRefillRuleForFallsBackToGlobalSetting(t *testing.T) {
+	require.NoError(t, config.GlobalConfig.LoadFromDB(map[string]string{
+		operation_setting.QuotaRefillSelfRefillEnabledOptionKey:   "true",
+		operation_setting.QuotaRefillSelfRefillThresholdOptionKey: "10",
+		operation_setting.QuotaRefillSelfRefillTargetOptionKey:    "100",
+	}))
+	t.Cleanup(func() {
+		require.NoError(t, config.GlobalConfig.LoadFromDB(map[string]string{
+			operation_setting.QuotaRefillSelfRefillEnabledOptionKey:   "false",
+			operation_setting.QuotaRefillSelfRefillThresholdOptionKey: "0",
+			operation_setting.QuotaRefillSelfRefillTargetOptionKey:    "0",
+		}))
+	})
+	setPolicies(t, `{"vip":{"self_refill":{"enabled":true,"threshold":50,"target":500,"monthly_count_limit":2}},"student":{"denied_models":["gpt-5"]}}`)
+
+	assert.Equal(t, SelfRefillRule{Enabled: true, Threshold: 50, Target: 500, MonthlyCountLimit: 2}, SelfRefillRuleFor("vip"))
+	assert.Equal(t, SelfRefillRule{Enabled: true, Threshold: 10, Target: 100}, SelfRefillRuleFor("student"), "a policy without self_refill keeps the global rule")
+	assert.Equal(t, SelfRefillRule{Enabled: true, Threshold: 10, Target: 100}, SelfRefillRuleFor("default"))
 }

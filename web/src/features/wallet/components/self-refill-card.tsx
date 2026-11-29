@@ -46,6 +46,15 @@ export function SelfRefillCard(props: SelfRefillCardProps) {
   const threshold = formatQuota(info.threshold ?? 0)
   const target = formatQuota(info.target ?? 0)
   const eligible = info.eligible === true
+  // A monthly quota limit can leave room for less than the full target.
+  const quotaLimit = info.monthly_quota_limit ?? 0
+  const refillBalance =
+    quotaLimit > 0
+      ? Math.min(
+          info.target ?? 0,
+          (info.quota ?? 0) + quotaLimit - (info.claimed_quota ?? 0)
+        )
+      : (info.target ?? 0)
 
   const handleConfirm = () => {
     setConfirmOpen(false)
@@ -86,9 +95,39 @@ export function SelfRefillCard(props: SelfRefillCardProps) {
             </span>
             <span className='font-medium'>{formatQuota(info.quota ?? 0)}</span>
           </p>
+          {(info.monthly_count_limit ?? 0) > 0 && (
+            <p>
+              <span className='text-muted-foreground'>
+                {t('Refills this month')}:{' '}
+              </span>
+              <span className='font-medium'>
+                {t('{{used}} of {{limit}}', {
+                  used: info.claim_count ?? 0,
+                  limit: info.monthly_count_limit,
+                })}
+              </span>
+            </p>
+          )}
+          {quotaLimit > 0 && (
+            <p>
+              <span className='text-muted-foreground'>
+                {t('Refilled this month')}:{' '}
+              </span>
+              <span className='font-medium'>
+                {t('{{used}} of {{limit}}', {
+                  used: formatQuota(info.claimed_quota ?? 0),
+                  limit: formatQuota(quotaLimit),
+                })}
+              </span>
+            </p>
+          )}
           {!eligible && (
             <p className='text-muted-foreground'>
-              {t('Your balance is not below the threshold yet.')}
+              {info.limit_reached
+                ? t(
+                    "You have used this month's self refills. They are available again next month."
+                  )
+                : t('Your balance is not below the threshold yet.')}
             </p>
           )}
         </div>
@@ -98,7 +137,9 @@ export function SelfRefillCard(props: SelfRefillCardProps) {
         open={confirmOpen}
         onOpenChange={setConfirmOpen}
         title={t('Refill balance')}
-        desc={t('Set your balance to {{target}}?', { target })}
+        desc={t('Set your balance to {{target}}?', {
+          target: formatQuota(refillBalance),
+        })}
         confirmText={t('Confirm')}
         handleConfirm={handleConfirm}
         isLoading={props.refilling}

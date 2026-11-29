@@ -26,6 +26,7 @@ import { StaticDataTable } from '@/components/data-table/static/static-data-tabl
 import { StaticRowActions } from '@/components/data-table/static/static-row-actions'
 import { Button } from '@/components/ui/button'
 import { getGroups } from '@/features/users/api'
+import { formatQuota } from '@/lib/format'
 import { requireServerSuccess } from '@/lib/server-error-message'
 
 import { SettingsPageFormActions } from '../components/settings-page-context'
@@ -36,6 +37,7 @@ import {
   parseGroupPolicies,
   serializeGroupPolicies,
   type GroupPolicyEntry,
+  type SelfRefillRule,
 } from './group-policies'
 import { GroupPolicyDialog } from './group-policy-dialog'
 
@@ -52,6 +54,41 @@ function PatternList(props: { patterns: string[]; emptyText: string }) {
     <span className='font-mono text-sm break-all'>
       {props.patterns.join(', ')}
     </span>
+  )
+}
+
+function SelfRefillSummary(props: { rule: SelfRefillRule | null }) {
+  const { t } = useTranslation()
+  if (!props.rule) {
+    return <span className='text-muted-foreground'>{t('Global setting')}</span>
+  }
+  if (!props.rule.enabled) {
+    return <span className='text-muted-foreground'>{t('Off')}</span>
+  }
+  const limits = [
+    props.rule.monthly_count_limit > 0
+      ? t('Refills per month: {{limit}}', {
+          limit: props.rule.monthly_count_limit,
+        })
+      : '',
+    props.rule.monthly_quota_limit > 0
+      ? t('Refill quota per month: {{quota}}', {
+          quota: formatQuota(props.rule.monthly_quota_limit),
+        })
+      : '',
+  ].filter(Boolean)
+  return (
+    <div className='flex flex-col text-sm'>
+      <span>
+        {t('Below {{threshold}}, refill to {{target}}', {
+          threshold: formatQuota(props.rule.threshold),
+          target: formatQuota(props.rule.target),
+        })}
+      </span>
+      <span className='text-muted-foreground'>
+        {limits.length > 0 ? limits.join(' · ') : t('No monthly limit')}
+      </span>
+    </div>
   )
 }
 
@@ -104,6 +141,9 @@ export function GroupPoliciesSection(props: GroupPoliciesSectionProps) {
           <p className='text-muted-foreground text-sm'>
             {t(
               'Limit the models each user group may call. Model lists stay visible; a request for a model the policy refuses is rejected with HTTP 403. Groups without a policy may call every model.'
+            )}{' '}
+            {t(
+              'A group can also have its own self refill rule with monthly limits; other groups use the global self refill setting.'
             )}
           </p>
           <Button
@@ -156,6 +196,11 @@ export function GroupPoliciesSection(props: GroupPoliciesSectionProps) {
                       emptyText={t('None')}
                     />
                   ),
+                },
+                {
+                  id: 'self-refill',
+                  header: t('Self Refill'),
+                  cell: (row) => <SelfRefillSummary rule={row.self_refill} />,
                 },
                 {
                   id: 'actions',

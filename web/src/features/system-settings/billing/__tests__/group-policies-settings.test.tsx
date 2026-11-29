@@ -23,12 +23,19 @@ import {
   createRouter,
   RouterProvider,
 } from '@tanstack/react-router'
-import { render, screen, waitFor, within } from '@testing-library/react'
+import {
+  fireEvent,
+  render,
+  screen,
+  waitFor,
+  within,
+} from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { useState } from 'react'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { api } from '@/lib/api'
+import { parseQuotaFromDollars } from '@/lib/format'
 
 import { SettingsPageProvider } from '../../components/settings-page-context'
 import type { UpdateOptionRequest } from '../../types'
@@ -116,6 +123,73 @@ describe('Group policy settings', () => {
     expect(savedPolicies()).toEqual({
       graduate: { allowed_models: [], denied_models: ['*opus*', 'gpt-5-pro'] },
     })
+  })
+
+  it('saves a group self refill rule in quota units', async () => {
+    const user = userEvent.setup()
+    await renderSettings('')
+
+    const dialog = await openAddDialog(user)
+    await user.click(within(dialog).getByRole('combobox', { name: 'Group' }))
+    await user.click(
+      await screen.findByRole('option', { name: 'undergraduate' })
+    )
+    await user.click(
+      within(dialog).getByRole('switch', { name: 'Group self refill rule' })
+    )
+    fireEvent.change(
+      within(dialog).getByRole('spinbutton', { name: /Refill threshold/ }),
+      { target: { value: '10' } }
+    )
+    fireEvent.change(
+      within(dialog).getByRole('spinbutton', { name: /Refill target/ }),
+      { target: { value: '50' } }
+    )
+    fireEvent.change(
+      within(dialog).getByRole('spinbutton', { name: 'Refills per month' }),
+      { target: { value: '3' } }
+    )
+    await user.click(within(dialog).getByRole('button', { name: 'Add' }))
+    await waitFor(() =>
+      expect(screen.queryByRole('dialog')).not.toBeInTheDocument()
+    )
+    expect(screen.getByText('Refills per month: 3')).toBeInTheDocument()
+    await user.click(screen.getByRole('button', { name: 'Save Changes' }))
+
+    await waitFor(() => expect(api.put).toHaveBeenCalledTimes(1))
+    expect(savedPolicies()).toEqual({
+      undergraduate: {
+        allowed_models: [],
+        denied_models: [],
+        self_refill: {
+          enabled: true,
+          threshold: parseQuotaFromDollars(10),
+          target: parseQuotaFromDollars(50),
+          monthly_count_limit: 3,
+          monthly_quota_limit: 0,
+        },
+      },
+    })
+  })
+
+  it('keeps a self refill target at or below the threshold in the dialog', async () => {
+    const user = userEvent.setup()
+    await renderSettings('')
+
+    const dialog = await openAddDialog(user)
+    await user.click(within(dialog).getByRole('combobox', { name: 'Group' }))
+    await user.click(await screen.findByRole('option', { name: 'graduate' }))
+    await user.click(
+      within(dialog).getByRole('switch', { name: 'Group self refill rule' })
+    )
+    const target = within(dialog).getByRole('spinbutton', {
+      name: /Refill target/,
+    })
+    fireEvent.change(target, { target: { value: '0' } })
+    await user.click(within(dialog).getByRole('button', { name: 'Add' }))
+
+    await waitFor(() => expect(target).toHaveAttribute('aria-invalid', 'true'))
+    expect(screen.getByRole('dialog')).toBeInTheDocument()
   })
 
   it('rejects a second policy for a group that already has one', async () => {
