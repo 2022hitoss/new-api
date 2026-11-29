@@ -8,9 +8,17 @@ Local customizations will be documented here.
 
 - `.github/workflows/release.yml` — reduced to Linux amd64/arm64 only; the macOS and Windows release jobs were removed.
 - `.github/workflows/docker-build.yml` — publishes to `ghcr.io/<owner>/new-api` instead of Docker Hub; authenticates with the built-in `GITHUB_TOKEN` (no `DOCKERHUB_*` secrets needed).
-- Disabled in repository settings (files kept unchanged for easier upstream merges): `electron-build.yml`, `sync-release-to-gitcode.yml`, `docker-image-branch.yml`.
+- Disabled in repository settings (files kept unchanged for easier upstream merges): `electron-build.yml`, `sync-release-to-gitcode.yml`, `docker-image-branch.yml`, and `sync-upstream.yml` (since 2026-11-29, see below).
 
 ## Upstream sync (2026-09-21)
+
+> **Disabled since 2026-11-29.** The workflow is turned off in repository
+> settings; the file is kept. Its pushes had been rejected since 2026-10 because
+> `UPSTREAM_SYNC_PAT` lacked the `workflow` scope, and releases that conflict
+> with downstream changes need a manual merge anyway. Upstream releases are now
+> merged by hand on a `sync/<tag>` branch (see "Merged upstream v1.0.0-rc.52"),
+> still with a merge commit. The rest of this section describes the workflow
+> as it worked while enabled.
 
 - `.github/workflows/sync-upstream.yml` — daily (03:17 UTC) check of the latest
   `QuantumNous/new-api` release. When the release commit is not yet an ancestor of
