@@ -381,6 +381,55 @@ are not filtered: the policy is only enforced when a request is made.
   `web/src/features/system-settings/billing/group-polic{ies.ts,ies-section.tsx,y-dialog.tsx}`
   and `billing/__tests__/group-policies-settings.test.tsx`.
 
+## Group self refill rules (2026-11-29)
+
+A group policy can carry its own self refill rule with monthly limits,
+replacing the global self refill setting ("Quota Refill" page) for that group.
+It is edited in the same "Group Policies" dialog.
+
+- **Setting**: `GroupPolicy.SelfRefill` in `group_policy_setting.policies`,
+  `{"self_refill": {enabled, threshold, target, monthly_count_limit,
+  monthly_quota_limit}}`. Quota values are quota units, and a zero monthly
+  limit means no limit. A policy without `self_refill`, or a group without a
+  policy, keeps the global setting with no monthly limits.
+  `group_policy_setting.SelfRefillRuleFor(group)` resolves the rule. Validated
+  on save: quotas within `0..MaxWalletQuota`, at most 10000 refills a month,
+  and target above threshold when enabled. Unreadable policies turn refills
+  off.
+- **Usage table**: new `self_refill_usages(user_id, period, claim_count,
+  claimed_quota, updated_at)`, unique on `(user_id, period)`. `period` is the
+  server-time calendar month `YYYY-MM`, the same layout as the monthly reset.
+  Every self refill is counted, including ones under the global rule, so a
+  limit added mid-month sees the month's earlier refills.
+- **Flow**: `model.SelfRefillUserQuota(userID, period)` locks the user row,
+  resolves the rule from the group read under the lock, and reads the
+  month's usage. `model.SelfRefillBalance` then decides. The count limit
+  blocks once reached. The quota limit lowers the new balance to
+  `min(target, balance + remaining)`, so the refill that reaches it adds only
+  the rest. The balance UPDATE stays guarded by the observed balance, and the
+  usage row is created or incremented in the same transaction.
+  `GET /api/user/self/refill` now also returns `limit_reached`,
+  `monthly_count_limit`, `monthly_quota_limit`, `claim_count` and
+  `claimed_quota`. A new error, "You have reached this month's self refill
+  limit", is returned when a limit is used up. The global
+  `self_refill_enabled` switch no longer gates the endpoints by itself, since
+  a group rule can enable refills when it is off.
+- **Wallet**: the Self Refill card shows this month's refills and the quota
+  used against the group's limits. When a limit is used up, it says why
+  refilling is blocked. The confirmation names the balance a capped refill
+  will actually set.
+- Upstream files touched: `model/main.go` (AutoMigrate list),
+  `model/task_cas_test.go` (test schema and cleanup),
+  `web/src/i18n/locales/*.json` (25 keys). Downstream files changed:
+  `model/quota_refill.go`, `controller/quota_refill.go`,
+  `setting/group_policy_setting/group_policy.go`, the group policy frontend
+  files, `web/src/features/wallet/{components/self-refill-card.tsx,hooks/use-self-refill.ts}`.
+  Tests extend `model/quota_refill_test.go`,
+  `setting/group_policy_setting/group_policy_test.go`,
+  `billing/__tests__/group-policies-settings.test.tsx` and
+  `wallet/__tests__/self-refill-card.test.tsx`.
+- New file: `web/src/features/system-settings/billing/group-self-refill-fields.tsx`.
+
 ## Merged upstream v1.0.0-rc.52 (2026-11-29)
 
 Manual merge of `QuantumNous/new-api` `v1.0.0-rc.52` (313 commits since

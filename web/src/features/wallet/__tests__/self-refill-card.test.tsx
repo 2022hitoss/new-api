@@ -20,6 +20,8 @@ import { render, screen } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { expect, test, vi } from 'vitest'
 
+import { formatQuota } from '@/lib/format'
+
 import { SelfRefillCard } from '../components/self-refill-card'
 import type { SelfRefillInfo } from '../hooks/use-self-refill'
 
@@ -75,4 +77,47 @@ test('confirming the dialog triggers the refill once when eligible', async () =>
   await user.click(await screen.findByRole('button', { name: 'Confirm' }))
 
   expect(onRefill).toHaveBeenCalledTimes(1)
+})
+
+test('shows the monthly limits and why refilling is blocked once one is used up', () => {
+  renderCard({
+    enabled: true,
+    threshold: 10_000_000,
+    target: 150_000_000,
+    quota: 0,
+    eligible: false,
+    limit_reached: true,
+    monthly_count_limit: 2,
+    claim_count: 2,
+  })
+  expect(screen.getByRole('button', { name: 'Refill balance' })).toBeDisabled()
+  expect(screen.getByText('2 of 2')).toBeInTheDocument()
+  expect(
+    screen.getByText(
+      "You have used this month's self refills. They are available again next month."
+    )
+  ).toBeInTheDocument()
+  expect(
+    screen.queryByText('Your balance is not below the threshold yet.')
+  ).not.toBeInTheDocument()
+})
+
+test('the confirmation names the balance left by a monthly quota limit', async () => {
+  const user = userEvent.setup()
+  renderCard({
+    enabled: true,
+    threshold: 10_000_000,
+    target: 150_000_000,
+    quota: 0,
+    eligible: true,
+    monthly_quota_limit: 200_000_000,
+    claimed_quota: 150_000_000,
+  })
+
+  await user.click(screen.getByRole('button', { name: 'Refill balance' }))
+
+  const dialog = await screen.findByRole('alertdialog')
+  expect(dialog).toHaveTextContent(
+    `Set your balance to ${formatQuota(50_000_000)}?`
+  )
 })

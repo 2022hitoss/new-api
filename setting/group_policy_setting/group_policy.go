@@ -7,6 +7,7 @@ import (
 
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/setting/config"
+	"github.com/QuantumNous/new-api/setting/operation_setting"
 	"github.com/QuantumNous/new-api/setting/ratio_setting"
 )
 
@@ -19,6 +20,7 @@ const (
 	maxGroupPolicies      = 100
 	maxModelPatterns      = 500
 	maxModelPatternLength = 200
+	maxMonthlyRefillCount = 10000
 )
 
 // GroupPolicySetting holds the per-group usage policies, keyed by the user's
@@ -30,14 +32,33 @@ type GroupPolicySetting struct {
 	Policies string `json:"policies"`
 }
 
-// GroupPolicy restricts which models users in a group may call. Model lists
-// are hidden from nobody: the policy is enforced when a request is made.
+// GroupPolicy restricts which models users in a group may call and how they
+// may refill their own balance. Model lists are hidden from nobody: the model
+// rules are enforced when a request is made.
 type GroupPolicy struct {
 	// AllowedModels, when not empty, is the only set of models the group may
 	// call. Empty allows every model.
 	AllowedModels []string `json:"allowed_models"`
 	// DeniedModels are never callable, even when AllowedModels matches.
 	DeniedModels []string `json:"denied_models"`
+	// SelfRefill replaces the global self refill setting for the group. Nil
+	// keeps the global setting.
+	SelfRefill *SelfRefillRule `json:"self_refill,omitempty"`
+}
+
+// SelfRefillRule is when and how far a user may refill their own balance.
+// Quota values are in internal quota units; a zero monthly limit is no limit.
+type SelfRefillRule struct {
+	Enabled bool `json:"enabled"`
+	// Threshold: a refill is allowed only while the balance is below it.
+	Threshold int `json:"threshold"`
+	// Target is the balance a refill sets.
+	Target int `json:"target"`
+	// MonthlyCountLimit caps the refills per calendar month.
+	MonthlyCountLimit int `json:"monthly_count_limit"`
+	// MonthlyQuotaLimit caps the quota added by refills per calendar month.
+	// The refill that reaches it adds only the rest.
+	MonthlyQuotaLimit int `json:"monthly_quota_limit"`
 }
 
 var groupPolicySetting = GroupPolicySetting{}
@@ -85,8 +106,38 @@ func ValidateGroupPolicyOption(key, value string) error {
 				}
 			}
 		}
+		refill := policy.SelfRefill
+		if refill == nil {
+			continue
+		}
+		for _, quota := range []int{refill.Threshold, refill.Target, refill.MonthlyQuotaLimit} {
+			if quota < 0 || quota > common.MaxWalletQuota {
+				return common.NewMessage("Group {{group}} has a self refill quota out of range", map[string]any{"group": group})
+			}
+		}
+		if refill.MonthlyCountLimit < 0 || refill.MonthlyCountLimit > maxMonthlyRefillCount {
+			return common.NewMessage("Group {{group}} can allow at most {{count}} self refills a month", map[string]any{"group": group, "count": maxMonthlyRefillCount})
+		}
+		if refill.Enabled && refill.Target <= refill.Threshold {
+			return common.NewMessage("Group {{group}}: the refill target must be greater than the threshold", map[string]any{"group": group})
+		}
 	}
 	return nil
+}
+
+// SelfRefillRuleFor returns the self refill rule for users in group: the
+// group's own rule when its policy sets one, else the global quota refill
+// setting with no monthly limits. Unreadable policies turn refills off.
+func SelfRefillRuleFor(group string) SelfRefillRule {
+	policies := currentGroupPolicies()
+	if policies.err != nil {
+		return SelfRefillRule{}
+	}
+	if rule, ok := policies.selfRefill[group]; ok {
+		return rule
+	}
+	global := operation_setting.GetQuotaRefillSetting()
+	return SelfRefillRule{Enabled: global.SelfRefillEnabled, Threshold: global.SelfRefillThreshold, Target: global.SelfRefillTarget}
 }
 
 type modelPolicy struct {
@@ -95,9 +146,10 @@ type modelPolicy struct {
 }
 
 type compiledGroupPolicies struct {
-	raw    string
-	groups map[string]modelPolicy
-	err    error
+	raw        string
+	groups     map[string]modelPolicy
+	selfRefill map[string]SelfRefillRule
+	err        error
 }
 
 var compiledPolicies atomic.Pointer[compiledGroupPolicies]
@@ -109,7 +161,7 @@ func currentGroupPolicies() *compiledGroupPolicies {
 	if current := compiledPolicies.Load(); current != nil && current.raw == raw {
 		return current
 	}
-	next := &compiledGroupPolicies{raw: raw, groups: map[string]modelPolicy{}}
+	next := &compiledGroupPolicies{raw: raw, groups: map[string]modelPolicy{}, selfRefill: map[string]SelfRefillRule{}}
 	policies, err := ParseGroupPolicies(raw)
 	if err != nil {
 		next.err = err
@@ -120,6 +172,9 @@ func currentGroupPolicies() *compiledGroupPolicies {
 		next.groups[group] = modelPolicy{
 			allowed: compileModelPatterns(policy.AllowedModels),
 			denied:  compileModelPatterns(policy.DeniedModels),
+		}
+		if policy.SelfRefill != nil {
+			next.selfRefill[group] = *policy.SelfRefill
 		}
 	}
 	compiledPolicies.Store(next)

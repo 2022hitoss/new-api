@@ -33,6 +33,14 @@ export type SelfRefillInfo = {
   target?: number
   quota?: number
   eligible?: boolean
+  /** A monthly limit of the user's group is used up. */
+  limit_reached?: boolean
+  /** 0 means no limit. */
+  monthly_count_limit?: number
+  /** Quota units; 0 means no limit. */
+  monthly_quota_limit?: number
+  claim_count?: number
+  claimed_quota?: number
 }
 
 export type SelfRefillResult = {

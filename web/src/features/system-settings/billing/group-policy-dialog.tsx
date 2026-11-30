@@ -17,6 +17,7 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 For commercial licensing, please contact support@quantumnous.com
 */
 import { zodResolver } from '@hookform/resolvers/zod'
+import i18next from 'i18next'
 import { useEffect } from 'react'
 import { useForm } from 'react-hook-form'
 import { useTranslation } from 'react-i18next'
@@ -34,18 +35,20 @@ import {
   FormLabel,
   FormMessage,
 } from '@/components/ui/form'
+import { Separator } from '@/components/ui/separator'
 import { Textarea } from '@/components/ui/textarea'
+import { parseQuotaFromDollars, quotaUnitsToEditableAmount } from '@/lib/format'
 
-import { parsePatternLines, type GroupPolicyEntry } from './group-policies'
+import {
+  parsePatternLines,
+  type GroupPolicyEntry,
+  type GroupPolicyFormValues,
+} from './group-policies'
+import { GroupSelfRefillFields } from './group-self-refill-fields'
 
 const GROUP_POLICY_FORM_ID = 'group-policy-form'
 const MAX_PATTERN_LENGTH = 200
-
-type GroupPolicyFormValues = {
-  group: string
-  allowed: string
-  denied: string
-}
+const MAX_MONTHLY_REFILLS = 10000
 
 type GroupPolicyDialogProps = {
   open: boolean
@@ -58,12 +61,42 @@ type GroupPolicyDialogProps = {
 }
 
 function toFormValues(entry: GroupPolicyEntry | null): GroupPolicyFormValues {
+  const refill = entry?.self_refill
   return {
     group: entry?.group ?? '',
     allowed: entry?.allowed_models.join('\n') ?? '',
     denied: entry?.denied_models.join('\n') ?? '',
+    refillCustom: refill != null,
+    refillEnabled: refill?.enabled ?? true,
+    refillThreshold: quotaUnitsToEditableAmount(refill?.threshold ?? 0),
+    refillTarget: quotaUnitsToEditableAmount(refill?.target ?? 0),
+    refillCountLimit: refill?.monthly_count_limit ?? 0,
+    refillQuotaLimit: quotaUnitsToEditableAmount(
+      refill?.monthly_quota_limit ?? 0
+    ),
   }
 }
+
+function toEntry(values: GroupPolicyFormValues): GroupPolicyEntry {
+  return {
+    group: values.group.trim(),
+    allowed_models: parsePatternLines(values.allowed),
+    denied_models: parsePatternLines(values.denied),
+    self_refill: values.refillCustom
+      ? {
+          enabled: values.refillEnabled,
+          threshold: parseQuotaFromDollars(values.refillThreshold),
+          target: parseQuotaFromDollars(values.refillTarget),
+          monthly_count_limit: values.refillCountLimit,
+          monthly_quota_limit: parseQuotaFromDollars(values.refillQuotaLimit),
+        }
+      : null,
+  }
+}
+
+const amount = z
+  .number({ error: () => i18next.t('Please enter a valid number') })
+  .min(0, { error: () => i18next.t('Must be greater than or equal to 0') })
 
 export function GroupPolicyDialog(props: GroupPolicyDialogProps) {
   const { t } = useTranslation()
@@ -80,17 +113,42 @@ export function GroupPolicyDialog(props: GroupPolicyDialogProps) {
         }),
       }
     )
-  const schema = z.object({
-    group: z
-      .string()
-      .trim()
-      .min(1, t('Please select a group'))
-      .refine((group) => !props.usedGroups.includes(group), {
-        message: t('This group already has a policy'),
-      }),
-    allowed: patterns,
-    denied: patterns,
-  })
+  const schema = z
+    .object({
+      group: z
+        .string()
+        .trim()
+        .min(1, t('Please select a group'))
+        .refine((group) => !props.usedGroups.includes(group), {
+          message: t('This group already has a policy'),
+        }),
+      allowed: patterns,
+      denied: patterns,
+      refillCustom: z.boolean(),
+      refillEnabled: z.boolean(),
+      refillThreshold: amount,
+      refillTarget: amount,
+      refillCountLimit: amount
+        .int({ error: () => i18next.t('Enter a whole number') })
+        .max(MAX_MONTHLY_REFILLS, {
+          error: () =>
+            i18next.t('At most {{count}} refills a month', {
+              count: MAX_MONTHLY_REFILLS,
+            }),
+        }),
+      refillQuotaLimit: amount,
+    })
+    .refine(
+      (values) =>
+        !values.refillCustom ||
+        !values.refillEnabled ||
+        values.refillTarget > values.refillThreshold,
+      {
+        path: ['refillTarget'],
+        error: () =>
+          i18next.t('Refill target must be greater than the threshold'),
+      }
+    )
 
   const form = useForm<GroupPolicyFormValues>({
     resolver: zodResolver(schema),
@@ -102,11 +160,7 @@ export function GroupPolicyDialog(props: GroupPolicyDialogProps) {
   }, [props.editData, props.open, form])
 
   const handleSubmit = (values: GroupPolicyFormValues) => {
-    props.onSave({
-      group: values.group.trim(),
-      allowed_models: parsePatternLines(values.allowed),
-      denied_models: parsePatternLines(values.denied),
-    })
+    props.onSave(toEntry(values))
     props.onOpenChange(false)
   }
 
@@ -213,6 +267,8 @@ export function GroupPolicyDialog(props: GroupPolicyDialogProps) {
               'Patterns ignore letter case. * matches any characters and ? matches one character. A model with @ options or a reasoning suffix is also checked by its base name.'
             )}
           </p>
+          <Separator />
+          <GroupSelfRefillFields form={form} />
         </form>
       </Form>
     </Dialog>

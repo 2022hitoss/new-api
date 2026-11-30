@@ -16,12 +16,26 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 
 For commercial licensing, please contact support@quantumnous.com
 */
-/** Model access rule for the users of one group. */
+/**
+ * Self refill rule of one group, replacing the global setting. Quota values
+ * are internal quota units; a zero monthly limit is no limit.
+ */
+export type SelfRefillRule = {
+  enabled: boolean
+  threshold: number
+  target: number
+  monthly_count_limit: number
+  monthly_quota_limit: number
+}
+
+/** Usage policy for the users of one group. */
 export type GroupPolicy = {
   /** When not empty, the only models the group may call. */
   allowed_models: string[]
   /** Never callable, even when an allowed pattern matches. */
   denied_models: string[]
+  /** Null keeps the global self refill setting. */
+  self_refill: SelfRefillRule | null
 }
 
 /** Policy row in the editor; `group` is the key of the stored object. */
@@ -38,6 +52,23 @@ function toPatterns(value: unknown): string[] {
   return value.filter(
     (item): item is string => typeof item === 'string' && item.trim() !== ''
   )
+}
+
+function toQuota(value: unknown): number {
+  return typeof value === 'number' && Number.isFinite(value) && value > 0
+    ? Math.floor(value)
+    : 0
+}
+
+function toSelfRefillRule(value: unknown): SelfRefillRule | null {
+  if (!isRecord(value)) return null
+  return {
+    enabled: value.enabled === true,
+    threshold: toQuota(value.threshold),
+    target: toQuota(value.target),
+    monthly_count_limit: toQuota(value.monthly_count_limit),
+    monthly_quota_limit: toQuota(value.monthly_quota_limit),
+  }
 }
 
 /** Reads the stored option; an empty or malformed value has no policies. */
@@ -58,6 +89,7 @@ export function parseGroupPolicies(raw: string): GroupPolicyEntry[] {
               group,
               allowed_models: toPatterns(policy.allowed_models),
               denied_models: toPatterns(policy.denied_models),
+              self_refill: toSelfRefillRule(policy.self_refill),
             },
           ]
         : []
@@ -66,13 +98,14 @@ export function parseGroupPolicies(raw: string): GroupPolicyEntry[] {
 }
 
 export function serializeGroupPolicies(entries: GroupPolicyEntry[]): string {
-  const policies: Record<string, GroupPolicy> = {}
+  const policies: Record<string, Partial<GroupPolicy>> = {}
   for (const entry of [...entries].sort((a, b) =>
     a.group.localeCompare(b.group)
   )) {
     policies[entry.group] = {
       allowed_models: entry.allowed_models,
       denied_models: entry.denied_models,
+      ...(entry.self_refill ? { self_refill: entry.self_refill } : {}),
     }
   }
   return JSON.stringify(policies)
@@ -84,4 +117,21 @@ export function parsePatternLines(text: string): string[] {
     .split('\n')
     .map((line) => line.trim())
     .filter((line) => line !== '')
+}
+
+/**
+ * Values of the policy dialog. Self refill quota fields are amounts in the
+ * display currency and become quota units on save.
+ */
+export type GroupPolicyFormValues = {
+  group: string
+  allowed: string
+  denied: string
+  /** False keeps the global self refill setting. */
+  refillCustom: boolean
+  refillEnabled: boolean
+  refillThreshold: number
+  refillTarget: number
+  refillCountLimit: number
+  refillQuotaLimit: number
 }
