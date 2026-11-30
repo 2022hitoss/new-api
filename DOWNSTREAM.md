@@ -339,6 +339,97 @@ signs in through Casdoor, whose userinfo returns `groups` such as
 - New files: `web/src/features/system-settings/auth/oidc-group-{mapping.ts,rule-dialog.tsx,sync-section.tsx}`
   and `auth/__tests__/oidc-group-sync-settings.test.tsx`.
 
+## Group model policy (2026-11-29)
+
+Each user group can be limited to some models, or kept off some models, with
+wildcards. System settings → Billing → new "Group Policies" page. Model lists
+are not filtered: the policy is only enforced when a request is made.
+
+- **Setting**: option `group_policy_setting.policies` (new package
+  `setting/group_policy_setting`), a JSON object
+  `{"<group>": {"allowed_models": [...], "denied_models": [...]}}`. It is kept
+  as a text field because the config loader merges JSON into struct fields
+  and would keep the policies of removed groups. Validated on save in
+  `model.validateOptionValue`: at most 100 groups, 500 patterns per list and
+  200 characters per pattern, no blank names or patterns. Groups are not
+  required to exist, so deleting a group ratio does not block later saves.
+- **Matching**: the key is the user's own group (`ContextKeyUserGroup`), not the
+  token group a request is routed through. Patterns ignore case. `*` matches
+  any run of characters, `/` included, and `?` matches one character. The raw
+  name, `FormatMatchingModelName` and `RoutingMatchModelName` (`@` modifiers
+  and reasoning suffixes removed) are all checked. A deny on any form wins.
+  With a non-empty allow list, some form must be listed. A group without a
+  policy may call every model. Compiled patterns are cached per stored value,
+  so an option synced from another node takes effect on its next request. An
+  unreadable stored value refuses every request with HTTP 500 rather than
+  letting it through.
+- **Enforcement**: `middleware.Distribute()` checks right after the model is
+  parsed and before the channel pin branch, so requests pinned to a channel
+  (`sk-xxx-<channel id>`, task plugins) are checked too. It returns HTTP 403
+  `distributor.group_model_forbidden`, which is not retried and leaves
+  channel health untouched. The Responses WebSocket checks every model a
+  session sends in `relay.checkResponsesWSModelAccess`. Requests with no
+  model, such as task fetches, are not checked.
+- Upstream files touched: `middleware/distributor.go` (one check),
+  `relay/responses_websocket.go` (one check), `model/option.go` (validation
+  hook), `i18n/keys.go` and `i18n/locales/*.yaml` (2 keys each),
+  `web/src/features/system-settings/{types.ts,billing/index.tsx,billing/section-registry.tsx}`,
+  `web/src/i18n/locales/*.json` (18 keys). Tests extend
+  `middleware/distributor_test.go` (`TestDistributeModelAvailability`) and
+  `relay/responses_websocket_test.go`.
+- New files: `setting/group_policy_setting/group_policy{,_test}.go`,
+  `web/src/features/system-settings/billing/group-polic{ies.ts,ies-section.tsx,y-dialog.tsx}`
+  and `billing/__tests__/group-policies-settings.test.tsx`.
+
+## Group self refill rules (2026-11-29)
+
+A group policy can carry its own self refill rule with monthly limits,
+replacing the global self refill setting ("Quota Refill" page) for that group.
+It is edited in the same "Group Policies" dialog.
+
+- **Setting**: `GroupPolicy.SelfRefill` in `group_policy_setting.policies`,
+  `{"self_refill": {enabled, threshold, target, monthly_count_limit,
+  monthly_quota_limit}}`. Quota values are quota units, and a zero monthly
+  limit means no limit. A policy without `self_refill`, or a group without a
+  policy, keeps the global setting with no monthly limits.
+  `group_policy_setting.SelfRefillRuleFor(group)` resolves the rule. Validated
+  on save: quotas within `0..MaxWalletQuota`, at most 10000 refills a month,
+  and target above threshold when enabled. Unreadable policies turn refills
+  off.
+- **Usage table**: new `self_refill_usages(user_id, period, claim_count,
+  claimed_quota, updated_at)`, unique on `(user_id, period)`. `period` is the
+  server-time calendar month `YYYY-MM`, the same layout as the monthly reset.
+  Every self refill is counted, including ones under the global rule, so a
+  limit added mid-month sees the month's earlier refills.
+- **Flow**: `model.SelfRefillUserQuota(userID, period)` locks the user row,
+  resolves the rule from the group read under the lock, and reads the
+  month's usage. `model.SelfRefillBalance` then decides. The count limit
+  blocks once reached. The quota limit lowers the new balance to
+  `min(target, balance + remaining)`, so the refill that reaches it adds only
+  the rest. The balance UPDATE stays guarded by the observed balance, and the
+  usage row is created or incremented in the same transaction.
+  `GET /api/user/self/refill` now also returns `limit_reached`,
+  `monthly_count_limit`, `monthly_quota_limit`, `claim_count` and
+  `claimed_quota`. A new error, "You have reached this month's self refill
+  limit", is returned when a limit is used up. The global
+  `self_refill_enabled` switch no longer gates the endpoints by itself, since
+  a group rule can enable refills when it is off.
+- **Wallet**: the Self Refill card shows this month's refills and the quota
+  used against the group's limits. When a limit is used up, it says why
+  refilling is blocked. The confirmation names the balance a capped refill
+  will actually set.
+- Upstream files touched: `model/main.go` (AutoMigrate list),
+  `model/task_cas_test.go` (test schema and cleanup),
+  `web/src/i18n/locales/*.json` (25 keys). Downstream files changed:
+  `model/quota_refill.go`, `controller/quota_refill.go`,
+  `setting/group_policy_setting/group_policy.go`, the group policy frontend
+  files, `web/src/features/wallet/{components/self-refill-card.tsx,hooks/use-self-refill.ts}`.
+  Tests extend `model/quota_refill_test.go`,
+  `setting/group_policy_setting/group_policy_test.go`,
+  `billing/__tests__/group-policies-settings.test.tsx` and
+  `wallet/__tests__/self-refill-card.test.tsx`.
+- New file: `web/src/features/system-settings/billing/group-self-refill-fields.tsx`.
+
 ## Merged upstream v1.0.0-rc.52 (2026-11-29)
 
 Manual merge of `QuantumNous/new-api` `v1.0.0-rc.52` (313 commits since

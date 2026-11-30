@@ -30,6 +30,7 @@ import (
 	"github.com/QuantumNous/new-api/relaykit/dto"
 	"github.com/QuantumNous/new-api/relaykit/types"
 	"github.com/QuantumNous/new-api/service"
+	"github.com/QuantumNous/new-api/setting/group_policy_setting"
 
 	"github.com/MoeForge/moego/ojson"
 	"github.com/gin-gonic/gin"
@@ -1060,11 +1061,18 @@ func buildResponsesWSErrorPayload(eventID, streamID string, apiErr *types.NewAPI
 	})
 }
 
-// checkResponsesWSModelAccess applies the token model limit with the same name
-// matching as the HTTP distributor. Unlike HTTP, it also runs for requests
-// pinned to a channel: the check is stricter there on purpose, because a
-// persistent connection keeps serving the model after the pin was resolved.
+// checkResponsesWSModelAccess applies the user group model policy and the
+// token model limit with the same name matching as the HTTP distributor.
+// Unlike HTTP, the token limit also runs for requests pinned to a channel: the
+// check is stricter there on purpose, because a persistent connection keeps
+// serving the model after the pin was resolved.
 func checkResponsesWSModelAccess(c *gin.Context, modelName string) *types.NewAPIError {
+	if allowed, err := group_policy_setting.ModelAllowed(common.GetContextKeyString(c, appconstant.ContextKeyUserGroup), modelName); err != nil {
+		common.SysError(common.LogText("failed to read the group policies: %s", err.Error()))
+		return types.NewErrorWithStatusCode(errors.New(i18n.T(c, i18n.MsgDistributorGroupPolicyUnavailable)), types.ErrorCodeAccessDenied, http.StatusInternalServerError, types.ErrOptionWithSkipRetry())
+	} else if !allowed {
+		return types.NewErrorWithStatusCode(errors.New(i18n.T(c, i18n.MsgDistributorGroupModelForbidden, map[string]any{"Model": modelName})), types.ErrorCodeAccessDenied, http.StatusForbidden, types.ErrOptionWithSkipRetry())
+	}
 	if !common.GetContextKeyBool(c, appconstant.ContextKeyTokenModelLimitEnabled) {
 		return nil
 	}

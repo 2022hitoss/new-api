@@ -8,49 +8,68 @@ import (
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/logger"
 	"github.com/QuantumNous/new-api/model"
+	"github.com/QuantumNous/new-api/setting/group_policy_setting"
 	"github.com/QuantumNous/new-api/setting/operation_setting"
 	"github.com/gin-gonic/gin"
 )
 
 // GetSelfRefillInfo tells the wallet page whether the current user may refill
-// their own balance and to which value.
+// their own balance, to which value, and how much of this month's allowance of
+// their group is left.
 func GetSelfRefillInfo(c *gin.Context) {
-	setting := operation_setting.GetQuotaRefillSetting()
-	if !setting.SelfRefillEnabled {
-		common.ApiSuccess(c, gin.H{"enabled": false})
-		return
-	}
-	quota, err := model.GetUserQuota(c.GetInt("id"), true)
+	userId := c.GetInt("id")
+	group, err := model.GetUserGroup(userId, false)
 	if err != nil {
 		common.ApiErrorT(c, "Database error, please contact the administrator")
 		return
 	}
+	rule := group_policy_setting.SelfRefillRuleFor(group)
+	if !rule.Enabled {
+		common.ApiSuccess(c, gin.H{"enabled": false})
+		return
+	}
+	quota, err := model.GetUserQuota(userId, true)
+	if err != nil {
+		common.ApiErrorT(c, "Database error, please contact the administrator")
+		return
+	}
+	usage, err := model.GetSelfRefillUsage(userId, time.Now().Format(operation_setting.QuotaRefillPeriodLayout))
+	if err != nil {
+		common.ApiErrorT(c, "Database error, please contact the administrator")
+		return
+	}
+	_, refillErr := model.SelfRefillBalance(rule, quota, usage)
 	common.ApiSuccess(c, gin.H{
-		"enabled":   true,
-		"threshold": setting.SelfRefillThreshold,
-		"target":    setting.SelfRefillTarget,
-		"quota":     quota,
-		"eligible":  quota < setting.SelfRefillThreshold && quota < setting.SelfRefillTarget,
+		"enabled":             true,
+		"threshold":           rule.Threshold,
+		"target":              rule.Target,
+		"quota":               quota,
+		"eligible":            refillErr == nil,
+		"limit_reached":       errors.Is(refillErr, model.ErrSelfRefillLimitReached),
+		"monthly_count_limit": rule.MonthlyCountLimit,
+		"monthly_quota_limit": rule.MonthlyQuotaLimit,
+		"claim_count":         usage.ClaimCount,
+		"claimed_quota":       usage.ClaimedQuota,
 	})
 }
 
-// SelfRefill sets the current user's balance to the configured target while it
-// is below the configured threshold.
+// SelfRefill refills the current user's balance under the self refill rule of
+// their group.
 func SelfRefill(c *gin.Context) {
-	setting := operation_setting.GetQuotaRefillSetting()
-	if !setting.SelfRefillEnabled {
-		common.ApiErrorT(c, "This feature is not enabled")
-		return
-	}
 	userId := c.GetInt("id")
-	adjustment, err := model.SelfRefillUserQuota(userId, setting.SelfRefillThreshold, setting.SelfRefillTarget)
+	adjustment, err := model.SelfRefillUserQuota(userId, time.Now().Format(operation_setting.QuotaRefillPeriodLayout))
 	if err != nil {
-		if errors.Is(err, model.ErrSelfRefillNotEligible) {
+		switch {
+		case errors.Is(err, model.ErrSelfRefillDisabled):
+			common.ApiErrorT(c, "This feature is not enabled")
+		case errors.Is(err, model.ErrSelfRefillNotEligible):
 			common.ApiErrorT(c, "Your balance is not below the refill threshold")
-			return
+		case errors.Is(err, model.ErrSelfRefillLimitReached):
+			common.ApiErrorT(c, "You have reached this month's self refill limit")
+		default:
+			logger.LogError(c.Request.Context(), common.LogText("self refill failed for user %d: %v", userId, err))
+			common.ApiErrorT(c, "Operation failed")
 		}
-		logger.LogError(c.Request.Context(), common.LogText("self refill failed for user %d: %v", userId, err))
-		common.ApiErrorT(c, "Operation failed")
 		return
 	}
 	model.RecordLog(userId, model.LogTypeTopup, common.NewMessage("Self refill: {{before}} -> {{after}}", map[string]any{"before": logger.FormatQuota(adjustment.Before), "after": logger.FormatQuota(adjustment.After)}))

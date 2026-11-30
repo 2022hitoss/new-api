@@ -5,6 +5,9 @@ import (
 	"testing"
 
 	"github.com/QuantumNous/new-api/common"
+	"github.com/QuantumNous/new-api/setting/config"
+	"github.com/QuantumNous/new-api/setting/group_policy_setting"
+	"github.com/QuantumNous/new-api/setting/operation_setting"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -23,37 +26,70 @@ func quotaRefillTestUserQuota(t *testing.T, id int) int {
 	return user.Quota
 }
 
-func TestSelfRefillUserQuotaBelowThresholdOverridesToTarget(t *testing.T) {
+// setSelfRefillConfig sets the global self refill to threshold 10 / target 100
+// and the group policies to policies, restoring both after the test.
+func setSelfRefillConfig(t *testing.T, policies string) {
+	t.Helper()
+	require.NoError(t, config.GlobalConfig.LoadFromDB(map[string]string{
+		operation_setting.QuotaRefillSelfRefillEnabledOptionKey:   "true",
+		operation_setting.QuotaRefillSelfRefillThresholdOptionKey: "10",
+		operation_setting.QuotaRefillSelfRefillTargetOptionKey:    "100",
+		group_policy_setting.PoliciesOptionKey:                    policies,
+	}))
+	t.Cleanup(func() {
+		require.NoError(t, config.GlobalConfig.LoadFromDB(map[string]string{
+			operation_setting.QuotaRefillSelfRefillEnabledOptionKey:   "false",
+			operation_setting.QuotaRefillSelfRefillThresholdOptionKey: "0",
+			operation_setting.QuotaRefillSelfRefillTargetOptionKey:    "0",
+			group_policy_setting.PoliciesOptionKey:                    "",
+		}))
+	})
+}
+
+func setQuotaRefillTestUserQuota(t *testing.T, id, quota int) {
+	t.Helper()
+	require.NoError(t, DB.Model(&User{}).Where("id = ?", id).Update("quota", quota).Error)
+}
+
+func TestSelfRefillUserQuotaUsesGlobalRuleAndRecordsUsage(t *testing.T) {
 	truncateTables(t)
+	setSelfRefillConfig(t, "")
 	user := createQuotaRefillTestUser(t, "refill-eligible", "default", common.UserStatusEnabled, 5)
 
-	adjustment, err := SelfRefillUserQuota(user.Id, 10, 100)
+	adjustment, err := SelfRefillUserQuota(user.Id, "2026-11")
 
 	require.NoError(t, err)
 	assert.Equal(t, 5, adjustment.Before)
 	assert.Equal(t, 100, adjustment.After)
 	assert.Equal(t, 100, quotaRefillTestUserQuota(t, user.Id))
+	usage, err := GetSelfRefillUsage(user.Id, "2026-11")
+	require.NoError(t, err)
+	assert.Equal(t, 1, usage.ClaimCount)
+	assert.Equal(t, 95, usage.ClaimedQuota)
 }
 
 func TestSelfRefillUserQuotaRejectsWhenNotEligible(t *testing.T) {
 	cases := []struct {
-		name      string
-		quota     int
-		threshold int
-		target    int
+		name     string
+		group    string
+		quota    int
+		policies string
+		err      error
 	}{
-		{name: "balance equals threshold", quota: 10, threshold: 10, target: 100},
-		{name: "balance above threshold", quota: 50, threshold: 10, target: 100},
-		{name: "target not above balance", quota: 5, threshold: 10, target: 5},
+		{name: "balance equals threshold", group: "default", quota: 10, err: ErrSelfRefillNotEligible},
+		{name: "balance above threshold", group: "default", quota: 50, err: ErrSelfRefillNotEligible},
+		{name: "target not above balance", group: "student", quota: 5, policies: `{"student":{"self_refill":{"enabled":true,"threshold":10,"target":5}}}`, err: ErrSelfRefillNotEligible},
+		{name: "group rule turned off", group: "student", quota: 5, policies: `{"student":{"self_refill":{"enabled":false}}}`, err: ErrSelfRefillDisabled},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			truncateTables(t)
-			user := createQuotaRefillTestUser(t, "refill-"+tc.name, "default", common.UserStatusEnabled, tc.quota)
+			setSelfRefillConfig(t, tc.policies)
+			user := createQuotaRefillTestUser(t, "refill-"+tc.name, tc.group, common.UserStatusEnabled, tc.quota)
 
-			adjustment, err := SelfRefillUserQuota(user.Id, tc.threshold, tc.target)
+			adjustment, err := SelfRefillUserQuota(user.Id, "2026-11")
 
-			require.ErrorIs(t, err, ErrSelfRefillNotEligible)
+			require.ErrorIs(t, err, tc.err)
 			assert.Nil(t, adjustment)
 			assert.Equal(t, tc.quota, quotaRefillTestUserQuota(t, user.Id))
 		})
@@ -62,11 +98,12 @@ func TestSelfRefillUserQuotaRejectsWhenNotEligible(t *testing.T) {
 
 func TestSelfRefillUserQuotaSecondCallIsRejected(t *testing.T) {
 	truncateTables(t)
+	setSelfRefillConfig(t, "")
 	user := createQuotaRefillTestUser(t, "refill-twice", "default", common.UserStatusEnabled, 5)
 
-	_, err := SelfRefillUserQuota(user.Id, 10, 100)
+	_, err := SelfRefillUserQuota(user.Id, "2026-11")
 	require.NoError(t, err)
-	_, err = SelfRefillUserQuota(user.Id, 10, 100)
+	_, err = SelfRefillUserQuota(user.Id, "2026-11")
 
 	require.ErrorIs(t, err, ErrSelfRefillNotEligible)
 	assert.Equal(t, 100, quotaRefillTestUserQuota(t, user.Id))
@@ -74,13 +111,56 @@ func TestSelfRefillUserQuotaSecondCallIsRejected(t *testing.T) {
 
 func TestSelfRefillUserQuotaRejectsDisabledUser(t *testing.T) {
 	truncateTables(t)
+	setSelfRefillConfig(t, "")
 	user := createQuotaRefillTestUser(t, "refill-disabled", "default", common.UserStatusDisabled, 5)
 
-	_, err := SelfRefillUserQuota(user.Id, 10, 100)
+	_, err := SelfRefillUserQuota(user.Id, "2026-11")
 
 	require.Error(t, err)
 	assert.NotErrorIs(t, err, ErrSelfRefillNotEligible)
 	assert.Equal(t, 5, quotaRefillTestUserQuota(t, user.Id))
+}
+
+func TestSelfRefillUserQuotaAppliesGroupMonthlyCountLimit(t *testing.T) {
+	truncateTables(t)
+	setSelfRefillConfig(t, `{"student":{"self_refill":{"enabled":true,"threshold":50,"target":80,"monthly_count_limit":2}}}`)
+	user := createQuotaRefillTestUser(t, "refill-count", "student", common.UserStatusEnabled, 40)
+
+	for range 2 {
+		adjustment, err := SelfRefillUserQuota(user.Id, "2026-11")
+		require.NoError(t, err)
+		assert.Equal(t, 80, adjustment.After)
+		setQuotaRefillTestUserQuota(t, user.Id, 0)
+	}
+	_, err := SelfRefillUserQuota(user.Id, "2026-11")
+	require.ErrorIs(t, err, ErrSelfRefillLimitReached)
+	assert.Equal(t, 0, quotaRefillTestUserQuota(t, user.Id))
+
+	_, err = SelfRefillUserQuota(user.Id, "2026-12")
+	require.NoError(t, err, "a new month starts a new allowance")
+	assert.Equal(t, 80, quotaRefillTestUserQuota(t, user.Id))
+}
+
+func TestSelfRefillUserQuotaStopsAtGroupMonthlyQuotaLimit(t *testing.T) {
+	truncateTables(t)
+	setSelfRefillConfig(t, `{"student":{"self_refill":{"enabled":true,"threshold":50,"target":100,"monthly_quota_limit":120}}}`)
+	user := createQuotaRefillTestUser(t, "refill-quota", "student", common.UserStatusEnabled, 0)
+
+	adjustment, err := SelfRefillUserQuota(user.Id, "2026-11")
+	require.NoError(t, err)
+	assert.Equal(t, 100, adjustment.After)
+	setQuotaRefillTestUserQuota(t, user.Id, 0)
+
+	adjustment, err = SelfRefillUserQuota(user.Id, "2026-11")
+	require.NoError(t, err)
+	assert.Equal(t, 20, adjustment.After, "the last refill adds only what is left of the monthly quota")
+
+	_, err = SelfRefillUserQuota(user.Id, "2026-11")
+	require.ErrorIs(t, err, ErrSelfRefillLimitReached)
+	usage, err := GetSelfRefillUsage(user.Id, "2026-11")
+	require.NoError(t, err)
+	assert.Equal(t, 2, usage.ClaimCount)
+	assert.Equal(t, 120, usage.ClaimedQuota)
 }
 
 func TestResetGroupQuotasOverridesOnlyConfiguredEnabledUsers(t *testing.T) {

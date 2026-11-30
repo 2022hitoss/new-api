@@ -17,6 +17,8 @@ import (
 	"github.com/QuantumNous/new-api/pkg/jsplugin"
 	"github.com/QuantumNous/new-api/relaykit/dto"
 	"github.com/QuantumNous/new-api/setting"
+	"github.com/QuantumNous/new-api/setting/config"
+	"github.com/QuantumNous/new-api/setting/group_policy_setting"
 	"github.com/QuantumNous/new-api/setting/model_setting"
 	"github.com/QuantumNous/new-api/setting/ratio_setting"
 	"github.com/gin-gonic/gin"
@@ -342,6 +344,10 @@ func TestDistributeModelAvailability(t *testing.T) {
 	require.NoError(t, setting.UpdateAutoGroupsByJsonString(`["default","vip"]`))
 	require.NoError(t, setting.UpdateUserUsableGroupsByJSONString(`{"default":"Default","vip":"VIP"}`))
 	require.NoError(t, ratio_setting.UpdateGroupRatioByJSONString(`{"default":1,"vip":1}`))
+	require.NoError(t, config.GlobalConfig.LoadFromDB(map[string]string{group_policy_setting.PoliciesOptionKey: `{"student":{"allowed_models":["onl*"],"denied_models":["auto-*"]}}`}))
+	t.Cleanup(func() {
+		require.NoError(t, config.GlobalConfig.LoadFromDB(map[string]string{group_policy_setting.PoliciesOptionKey: ""}))
+	})
 
 	for _, dialect := range []string{"sqlite", "mysql", "postgres"} {
 		t.Run(dialect, func(t *testing.T) {
@@ -362,6 +368,7 @@ func TestDistributeModelAvailability(t *testing.T) {
 				model.InitChannelCache()
 				for _, tc := range []struct {
 					name, group, model, path string
+					userGroup                string
 					tokenGroups              []string
 					status                   int
 					lookupFailure            bool
@@ -375,6 +382,9 @@ func TestDistributeModelAvailability(t *testing.T) {
 					{name: "enabled", group: "auto", model: "online", status: http.StatusNoContent},
 					{name: "lookup error", group: "auto", model: "unknown", status: http.StatusServiceUnavailable, lookupFailure: true},
 					{name: "healthy group after lookup error", group: "auto", tokenGroups: []string{"vip", "default"}, model: "online", status: http.StatusNoContent, lookupFailure: true},
+					{name: "user group allows model", group: "default", userGroup: "student", model: "online", status: http.StatusNoContent},
+					{name: "user group allow list excludes model", group: "default", userGroup: "student", model: "private-only", status: http.StatusForbidden},
+					{name: "user group denies model", group: "default", userGroup: "student", model: "auto-paused", status: http.StatusForbidden},
 				} {
 					t.Run(fmt.Sprintf("cache=%t/%s", cache, tc.name), func(t *testing.T) {
 						if tc.lookupFailure {
@@ -397,7 +407,7 @@ func TestDistributeModelAvailability(t *testing.T) {
 						router := gin.New()
 						router.POST(path, func(c *gin.Context) {
 							common.SetContextKey(c, constant.ContextKeyUsingGroup, tc.group)
-							common.SetContextKey(c, constant.ContextKeyUserGroup, "default")
+							common.SetContextKey(c, constant.ContextKeyUserGroup, common.GetStringIfEmpty(tc.userGroup, "default"))
 							if tc.tokenGroups != nil {
 								common.SetContextKey(c, constant.ContextKeyTokenAutoGroups, tc.tokenGroups)
 							}
@@ -411,6 +421,9 @@ func TestDistributeModelAvailability(t *testing.T) {
 						if tc.status == http.StatusNotFound {
 							assert.Contains(t, w.Body.String(), `"code":"model_not_found"`)
 							assert.Contains(t, w.Body.String(), "Model "+tc.model+" is not configured for any group available to this request")
+						}
+						if tc.status == http.StatusForbidden {
+							assert.Contains(t, w.Body.String(), "Your user group has no access to model "+tc.model)
 						}
 					})
 				}
