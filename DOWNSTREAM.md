@@ -469,3 +469,22 @@ Upstream changes that affect the downstream features, and how they were adapted:
     `newAPIReservedKeys`: added `user-usage-stats`.
 - **Tooling**: the root module needs Go 1.26 and the frontend typecheck is
   `bun check -b`, which needs bun >= 1.4.4.
+
+## Merged upstream main at b373c5feed4867f920b82c325d2a5cbe8bea603e (2026-12-24)
+
+Manual merge of `QuantumNous/new-api` `main` (75 commits since rc.52's base
+`04dfcbb7128982d78b63a2ecb15f6d20c7305f44`; includes `v1.0.0-rc.53` and 32 later commits).
+
+- **Error redaction**: upstream hides network details from API responses. The
+  downstream `fetchUpstreamPricing` and the automatic price sync result now go
+  through `common.PublicError` / `common.PublicErrorText` as well.
+- **Low-balance reminder latch**: upstream reminds once per balance drop and
+  re-arms when a credit lifts the balance. `model.SelfRefillUserQuota` now calls
+  `rearmWalletQuotaReminderIfRecovered`; the monthly reset gets it through
+  `AdjustUserQuota`.
+- **Workflows**: `release.yml` takes the upstream changes for Linux and stays
+  without macOS/Windows. `docker-build.yml` stays the downstream version: the
+  new `plugin-sync.yml` check only gates tag releases here, not image builds
+  from `main`.
+- **New table** `batch_update_receipts` (AutoMigrate), used by batched accounting
+  writes.

@@ -186,7 +186,7 @@ func planPricingAutoSync(snapshot *model.ModelPricingSnapshot, localData map[str
 	var sources []upstreamResult
 	for _, result := range results {
 		if result.Err != "" {
-			summary.Sources = append(summary.Sources, dto.TestResult{Name: result.Name, Status: "error", Error: result.Err})
+			summary.Sources = append(summary.Sources, dto.TestResult{Name: result.Name, Status: "error", Error: common.PublicErrorText(result.Err)})
 			continue
 		}
 		summary.Sources = append(summary.Sources, dto.TestResult{Name: result.Name, Status: "success"})

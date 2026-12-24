@@ -123,6 +123,7 @@ func SelfRefillUserQuota(userID int, period string) (*UserQuotaAdjustment, error
 	if err := cacheIncrUserQuota(userID, int64(adjustment.After)-int64(adjustment.Before)); err != nil {
 		common.SysError(common.LogText("failed to sync self refill for user %d: %s", userID, err))
 	}
+	rearmWalletQuotaReminderIfRecovered(userID)
 	return &adjustment, nil
 }
 
