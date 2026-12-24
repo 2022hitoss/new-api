@@ -47,6 +47,7 @@ import { useSelfRefill } from './hooks/use-self-refill'
 import {
   getDefaultPaymentType,
   getMinTopupAmount,
+  getPaymentMinimum,
   dispatchSelectedPayment,
 } from './lib'
 import type {
@@ -128,14 +129,20 @@ export function Wallet(props: WalletProps) {
   }, [])
 
   useEffect(() => {
-    fetchUser()
+    let cancelled = false
+    queueMicrotask(() => {
+      if (!cancelled) void fetchUser()
+    })
+    return () => {
+      cancelled = true
+    }
   }, [fetchUser])
 
   const selfRefill = useSelfRefill(fetchUser)
 
   useEffect(() => {
     if (props.initialShowHistory) {
-      setBillingDialogOpen(true)
+      queueMicrotask(() => setBillingDialogOpen(true))
       window.history.replaceState({}, '', window.location.pathname)
     }
   }, [props.initialShowHistory])
@@ -155,40 +162,41 @@ export function Wallet(props: WalletProps) {
   }, [topupInfo, calculatePaymentAmount])
 
   // Get current payment type (selected or default)
-  const getCurrentPaymentType = useCallback(() => {
-    return selectedPaymentMethod?.type || getDefaultPaymentType(topupInfo)
-  }, [selectedPaymentMethod, topupInfo])
+  function getCurrentPaymentType(amount: number): string {
+    if (
+      selectedPaymentMethod &&
+      amount >= getPaymentMinimum(topupInfo, selectedPaymentMethod)
+    ) {
+      return selectedPaymentMethod.type
+    }
+    return getDefaultPaymentType(topupInfo, amount)
+  }
 
   // Handle preset selection
   const handleSelectPreset = (preset: PresetAmount) => {
     setTopupAmount(preset.value)
     setSelectedPreset(preset.value)
-    calculatePaymentAmount(preset.value, getCurrentPaymentType())
+    calculatePaymentAmount(preset.value, getCurrentPaymentType(preset.value))
   }
 
   // Handle topup amount change
   const handleTopupAmountChange = (amount: number) => {
     setTopupAmount(amount)
     setSelectedPreset(null)
-    calculatePaymentAmount(amount, getCurrentPaymentType())
+    calculatePaymentAmount(amount, getCurrentPaymentType(amount))
   }
 
   // Handle payment method selection
   const handlePaymentMethodSelect = async (method: PaymentMethod) => {
+    if (topupAmount < getPaymentMinimum(topupInfo, method)) return
     setSelectedPaymentMethod(method)
     setSelectedWaffoMethodIndex(null)
     setPaymentLoading(method.type)
 
     try {
-      // Validate minimum topup
-      const minTopup = getMinTopupAmount(topupInfo)
-      if (topupAmount < minTopup) {
-        return
-      }
-
       // Calculate payment amount and show confirmation dialog
-      await calculatePaymentAmount(topupAmount, method.type)
-      setConfirmDialogOpen(true)
+      const quote = await calculatePaymentAmount(topupAmount, method.type, true)
+      if (quote > 0) setConfirmDialogOpen(true)
     } finally {
       setPaymentLoading(null)
     }
@@ -267,8 +275,12 @@ export function Wallet(props: WalletProps) {
     setPaymentLoading(loadingKey)
 
     try {
-      await calculatePaymentAmount(topupAmount, PAYMENT_TYPES.WAFFO)
-      setConfirmDialogOpen(true)
+      const quote = await calculatePaymentAmount(
+        topupAmount,
+        PAYMENT_TYPES.WAFFO,
+        true
+      )
+      if (quote > 0) setConfirmDialogOpen(true)
     } finally {
       setPaymentLoading(null)
     }

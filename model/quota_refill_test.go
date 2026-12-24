@@ -55,6 +55,15 @@ func TestSelfRefillUserQuotaUsesGlobalRuleAndRecordsUsage(t *testing.T) {
 	truncateTables(t)
 	setSelfRefillConfig(t, "")
 	user := createQuotaRefillTestUser(t, "refill-eligible", "default", common.UserStatusEnabled, 5)
+	previousThreshold := common.QuotaRemindThreshold
+	common.QuotaRemindThreshold = 50
+	t.Cleanup(func() {
+		common.QuotaRemindThreshold = previousThreshold
+		_ = ClearWalletQuotaReminder(user.Id)
+	})
+	reminded, err := ClaimWalletQuotaReminder(user.Id, true)
+	require.NoError(t, err)
+	require.True(t, reminded)
 
 	adjustment, err := SelfRefillUserQuota(user.Id, "2026-11")
 
@@ -66,6 +75,9 @@ func TestSelfRefillUserQuotaUsesGlobalRuleAndRecordsUsage(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, 1, usage.ClaimCount)
 	assert.Equal(t, 95, usage.ClaimedQuota)
+	reminded, err = ClaimWalletQuotaReminder(user.Id, true)
+	require.NoError(t, err)
+	assert.True(t, reminded, "a refill above the reminder threshold must allow the next low-balance reminder")
 }
 
 func TestSelfRefillUserQuotaRejectsWhenNotEligible(t *testing.T) {
