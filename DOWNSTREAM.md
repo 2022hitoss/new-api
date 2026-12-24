@@ -524,3 +524,31 @@ refill" and "Group self refill rules"; how resets and refills run is unchanged.
 - New file: `billing/group-refill-rules.ts`. Renamed:
   `billing/group-quota-dialog.tsx` → `group-refill-rule-dialog.tsx`,
   `billing/group-quota-visual-editor.tsx` → `group-refill-rules-editor.tsx`.
+
+## Annual recap (2026-12-24, temporary)
+
+Year-in-review page for each user: totals, monthly tokens, busiest day, hours,
+top models and a New Year wish. It shows tokens and requests, never cost. Meant
+to be removed after the New Year.
+
+- **Data**: one table, `annual_recap_reports (user_id, payload, generated_at)`,
+  one prebuilt JSON report per user. It merges usage from the previous system
+  with new-api logs through 2026-12-23, Beijing time. An offline script builds
+  and imports it; a database trigger rejects later writes. The script, its
+  inputs and the generated SQL hold user data and must never be committed. The
+  gateway only reads the table, which is not in `AutoMigrate`.
+- **Endpoint**: `GET /api/user/self/annual-recap` returns the signed-in user's
+  report, or `null` when there is none or the table does not exist. Access
+  tokens need `usage:read`.
+- **UI**: `/annual-recap`, opened from a banner on the dashboard overview. The
+  banner only shows for users with a report, so the table is also the switch.
+- New files: `annualrecap/`, `web/src/features/annual-recap/`,
+  `web/src/routes/_authenticated/annual-recap/index.tsx`.
+- Upstream files touched: `router/api-router.go` (import + 1 route),
+  `middleware/access_token_routes.go` (1 line), `pkg/jsplugin/host.go` and
+  `pluginkit/host.go` (reserved page path), `overview-dashboard.tsx`
+  (import + 1 line), `web/src/routeTree.gen.ts` (generated),
+  `web/src/i18n/locales/*.json` (25 new keys).
+- **Turn off**: drop the table (and the function
+  `annual_recap_reports_read_only`); the banner disappears without a deploy.
+  **Remove**: revert the pull request.
