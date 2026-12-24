@@ -27,6 +27,12 @@ export interface UserUsageStat {
   quota: number
 }
 
+/** Scales the cost of models matching `model_regex` in this page's totals. */
+export interface ModelMultiplier {
+  model_regex: string
+  multiplier: number
+}
+
 export interface UserUsageStatsResponse {
   success: boolean
   message: string

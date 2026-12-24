@@ -190,6 +190,15 @@ table as CSV. Sidebar entry "User Usage Statistics" in the Admin group, route
   (admin only). Bounds are inclusive unix seconds; `0` leaves that side open;
   `end < start` is rejected. Returns `[{user_id, username, display_name, request_count,
   prompt_tokens, completion_tokens, total_tokens, quota}]` sorted by `user_id`.
+- **Model multipliers** (2026-12-23): the "Model multipliers" dialog takes up to
+  20 ordered rules (model regex + multiplier 0-1000). The first matching rule
+  multiplies that model's quota; other models stay at 1x, and request/token
+  counts never change. Table and CSV show the adjusted cost. Rules live in page
+  state only, are never stored, and do not touch logs or billing. They are sent
+  as `model_multipliers=[{"model_regex": string, "multiplier": number}]` (JSON
+  in the query string). The query groups by `user_id, model_name` and Go applies
+  the rules with `regexp` (RE2, case-insensitive, unanchored), so all log
+  databases behave the same; each user's quota is rounded once.
 - **CSV** is built in the browser from the currently displayed rows (after
   sorting and username/display-name filtering, all pages): UTF-8 BOM, CRLF, RFC 4180 quoting,
   raw numbers plus a currency-formatted cost column.

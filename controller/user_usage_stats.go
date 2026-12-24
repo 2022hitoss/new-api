@@ -10,7 +10,8 @@ import (
 )
 
 // GetUserUsageStats returns per-user consume totals (requests, tokens, quota)
-// inside the optional [start_timestamp, end_timestamp] range. Admin only.
+// inside the optional [start_timestamp, end_timestamp] range. The optional
+// model_multipliers query scales the quota of matching models. Admin only.
 func GetUserUsageStats(c *gin.Context) {
 	startTimestamp, _ := strconv.ParseInt(c.Query("start_timestamp"), 10, 64)
 	endTimestamp, _ := strconv.ParseInt(c.Query("end_timestamp"), 10, 64)
@@ -22,7 +23,12 @@ func GetUserUsageStats(c *gin.Context) {
 		common.ApiErrorMsg(c, "end_timestamp must not be earlier than start_timestamp")
 		return
 	}
-	stats, err := model.GetUserUsageStats(startTimestamp, endTimestamp)
+	multipliers, err := model.ParseUsageModelMultipliers(c.Query("model_multipliers"))
+	if err != nil {
+		common.ApiError(c, err)
+		return
+	}
+	stats, err := model.GetUserUsageStats(startTimestamp, endTimestamp, multipliers)
 	if err != nil {
 		common.ApiError(c, err)
 		return

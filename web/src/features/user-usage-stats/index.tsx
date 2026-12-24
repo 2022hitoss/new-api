@@ -16,18 +16,24 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 
 For commercial licensing, please contact support@quantumnous.com
 */
+import { useQueryClient } from '@tanstack/react-query'
 import { getRouteApi } from '@tanstack/react-router'
-import { useMemo } from 'react'
+import { useMemo, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 
 import { SectionPageLayout } from '@/components/layout'
 
 import { ExportCsvButton } from './components/export-csv-button'
+import { ModelMultipliersDialog } from './components/model-multipliers-dialog'
 import { UserUsageStatsTable } from './components/user-usage-stats-table'
 import { UserUsageStatsToolbar } from './components/user-usage-stats-toolbar'
-import { useUserUsageStats } from './hooks/use-user-usage-stats'
+import {
+  userUsageStatsQueryOptions,
+  useUserUsageStats,
+} from './hooks/use-user-usage-stats'
 import { useUserUsageStatsTable } from './hooks/use-user-usage-stats-table'
 import { resolveUsageStatsRange } from './lib/time-range'
+import type { ModelMultiplier } from './types'
 
 const route = getRouteApi('/_authenticated/user-usage-stats/')
 
@@ -40,8 +46,17 @@ export function UserUsageStats() {
     () => resolveUsageStatsRange({ startTime, endTime }),
     [startTime, endTime]
   )
-  const { data, isLoading, isFetching } = useUserUsageStats(range)
+  // Page-only state: the rules reset when the admin leaves the page.
+  const [multipliers, setMultipliers] = useState<ModelMultiplier[]>([])
+  const queryClient = useQueryClient()
+  const { data, isLoading, isFetching } = useUserUsageStats(range, multipliers)
   const { table, columns } = useUserUsageStatsTable(data)
+
+  // Load before switching, so rejected rules leave the current table in place.
+  const applyMultipliers = async (rules: ModelMultiplier[]) => {
+    await queryClient.fetchQuery(userUsageStatsQueryOptions(range, rules))
+    setMultipliers(rules)
+  }
 
   return (
     <SectionPageLayout fixedContent>
@@ -51,6 +66,10 @@ export function UserUsageStats() {
       <SectionPageLayout.Actions>
         <div className='flex flex-wrap items-center gap-2'>
           <UserUsageStatsToolbar range={range} />
+          <ModelMultipliersDialog
+            multipliers={multipliers}
+            onApply={applyMultipliers}
+          />
           <ExportCsvButton table={table} range={range} />
         </div>
       </SectionPageLayout.Actions>
