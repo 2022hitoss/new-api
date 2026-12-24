@@ -231,10 +231,9 @@ const BILLING_SECTIONS = [
         defaultValues={{
           monthlyResetEnabled:
             settings['quota_refill_setting.monthly_reset_enabled'],
-          monthlyResetGroupQuota:
-            settings['quota_refill_setting.monthly_reset_group_quota'],
           monthlyResetLastPeriod:
             settings['quota_refill_setting.monthly_reset_last_period'],
+          groupRules: settings['quota_refill_setting.group_rules'],
           selfRefillEnabled:
             settings['quota_refill_setting.self_refill_enabled'],
           selfRefillThreshold:

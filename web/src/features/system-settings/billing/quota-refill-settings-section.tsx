@@ -51,12 +51,12 @@ import { SettingsPageFormActions } from '../components/settings-page-context'
 import { SettingsSection } from '../components/settings-section'
 import { useUpdateOption } from '../hooks/use-update-option'
 import { safeNumberFieldProps } from '../utils/numeric-field'
-import { GroupQuotaVisualEditor } from './group-quota-visual-editor'
+import { GroupRefillRulesEditor } from './group-refill-rules-editor'
 
 const schema = z
   .object({
     monthlyResetEnabled: z.boolean(),
-    monthlyResetGroupQuota: z.string(),
+    groupRules: z.string(),
     selfRefillEnabled: z.boolean(),
     selfRefillThreshold: z
       .number({ error: () => i18next.t('Please enter a valid number') })
@@ -81,8 +81,8 @@ type Values = z.infer<typeof schema>
 /** Raw option values; quota fields are in internal quota units. */
 export type QuotaRefillSettingsDefaults = {
   monthlyResetEnabled: boolean
-  monthlyResetGroupQuota: string
   monthlyResetLastPeriod: string
+  groupRules: string
   selfRefillEnabled: boolean
   selfRefillThreshold: number
   selfRefillTarget: number
@@ -103,7 +103,7 @@ export function QuotaRefillSettingsSection(
   // to quota units on save.
   const editableDefaults: Values = {
     monthlyResetEnabled: props.defaultValues.monthlyResetEnabled,
-    monthlyResetGroupQuota: props.defaultValues.monthlyResetGroupQuota,
+    groupRules: props.defaultValues.groupRules,
     selfRefillEnabled: props.defaultValues.selfRefillEnabled,
     selfRefillThreshold: quotaUnitsToEditableAmount(
       props.defaultValues.selfRefillThreshold
@@ -129,16 +129,18 @@ export function QuotaRefillSettingsSection(
     const baseline = defaults ?? editableDefaults
     const updates: Array<{ key: string; value: string }> = []
 
+    // Saved first: enabling the monthly reset can run it right away, and it
+    // must then use the new balances.
+    if (values.groupRules !== baseline.groupRules) {
+      updates.push({
+        key: 'quota_refill_setting.group_rules',
+        value: values.groupRules,
+      })
+    }
     if (values.monthlyResetEnabled !== baseline.monthlyResetEnabled) {
       updates.push({
         key: 'quota_refill_setting.monthly_reset_enabled',
         value: String(values.monthlyResetEnabled),
-      })
-    }
-    if (values.monthlyResetGroupQuota !== baseline.monthlyResetGroupQuota) {
-      updates.push({
-        key: 'quota_refill_setting.monthly_reset_group_quota',
-        value: values.monthlyResetGroupQuota,
       })
     }
     if (values.selfRefillEnabled !== baseline.selfRefillEnabled) {
@@ -210,30 +212,12 @@ export function QuotaRefillSettingsSection(
           />
 
           {monthlyResetEnabled && (
-            <div className='space-y-4'>
-              <FormField
-                control={form.control}
-                name='monthlyResetGroupQuota'
-                render={({ field }) => (
-                  <FormItem>
-                    <FormLabel>{t('Group monthly balance')}</FormLabel>
-                    <FormControl>
-                      <GroupQuotaVisualEditor
-                        value={field.value}
-                        onChange={field.onChange}
-                      />
-                    </FormControl>
-                    <FormMessage />
-                  </FormItem>
-                )}
-              />
-              <p className='text-muted-foreground text-sm'>
-                {t('Last reset period')}:{' '}
-                <span className='font-medium'>
-                  {props.defaultValues.monthlyResetLastPeriod || t('Never')}
-                </span>
-              </p>
-            </div>
+            <p className='text-muted-foreground text-sm'>
+              {t('Last reset period')}:{' '}
+              <span className='font-medium'>
+                {props.defaultValues.monthlyResetLastPeriod || t('Never')}
+              </span>
+            </p>
           )}
 
           <FormField
@@ -242,10 +226,10 @@ export function QuotaRefillSettingsSection(
             render={({ field }) => (
               <SettingsSwitchItem>
                 <SettingsSwitchContent>
-                  <FormLabel>{t('Enable self refill')}</FormLabel>
+                  <FormLabel>{t('Default self refill rule')}</FormLabel>
                   <FormDescription>
                     {t(
-                      'Let users set their own balance to the refill target while it is below the threshold.'
+                      'Let users set their own balance to the refill target while it is below the threshold. Groups with their own self refill rule do not use this.'
                     )}
                   </FormDescription>
                 </SettingsSwitchContent>
@@ -322,6 +306,21 @@ export function QuotaRefillSettingsSection(
               />
             </div>
           )}
+
+          <FormField
+            control={form.control}
+            name='groupRules'
+            render={({ field }) => (
+              <FormItem>
+                <FormLabel>{t('Group rules')}</FormLabel>
+                <GroupRefillRulesEditor
+                  value={field.value}
+                  onChange={field.onChange}
+                />
+                <FormMessage />
+              </FormItem>
+            )}
+          />
         </SettingsForm>
       </Form>
     </SettingsSection>

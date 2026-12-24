@@ -8,7 +8,6 @@ import (
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/logger"
 	"github.com/QuantumNous/new-api/model"
-	"github.com/QuantumNous/new-api/setting/group_policy_setting"
 	"github.com/QuantumNous/new-api/setting/operation_setting"
 	"github.com/gin-gonic/gin"
 )
@@ -23,7 +22,7 @@ func GetSelfRefillInfo(c *gin.Context) {
 		common.ApiErrorT(c, "Database error, please contact the administrator")
 		return
 	}
-	rule := group_policy_setting.SelfRefillRuleFor(group)
+	rule := operation_setting.SelfRefillRuleFor(group)
 	if !rule.Enabled {
 		common.ApiSuccess(c, gin.H{"enabled": false})
 		return
@@ -92,8 +91,8 @@ func (monthlyQuotaResetHandler) Type() string { return model.SystemTaskTypeMonth
 func (monthlyQuotaResetHandler) Enabled() bool {
 	setting := operation_setting.GetQuotaRefillSetting()
 	return setting.MonthlyResetEnabled &&
-		setting.MonthlyResetGroupQuota.Len() > 0 &&
-		setting.MonthlyResetLastPeriod != time.Now().Format(operation_setting.QuotaRefillPeriodLayout)
+		setting.MonthlyResetLastPeriod != time.Now().Format(operation_setting.QuotaRefillPeriodLayout) &&
+		len(operation_setting.MonthlyResetGroupQuotas()) > 0
 }
 
 // Interval only paces retries after a failed run; successful runs are gated by
@@ -104,9 +103,8 @@ func (monthlyQuotaResetHandler) Interval() time.Duration { return 10 * time.Minu
 func (monthlyQuotaResetHandler) NewPayload() any { return nil }
 
 func (monthlyQuotaResetHandler) Run(ctx context.Context, task *model.SystemTask, runnerID string) {
-	setting := operation_setting.GetQuotaRefillSetting()
 	period := time.Now().Format(operation_setting.QuotaRefillPeriodLayout)
-	summary, err := model.ResetGroupQuotas(ctx, setting.MonthlyResetGroupQuota.ReadAll(), period)
+	summary, err := model.ResetGroupQuotas(ctx, operation_setting.MonthlyResetGroupQuotas(), period)
 	if err != nil {
 		finishSystemTaskHandler(task, runnerID, model.SystemTaskStatusFailed, summary, err)
 		return

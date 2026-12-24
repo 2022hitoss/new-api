@@ -3,11 +3,14 @@ package model
 import (
 	"context"
 	"errors"
+	"fmt"
 	"slices"
+	"strings"
 
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/logger"
 	"github.com/QuantumNous/new-api/setting/group_policy_setting"
+	"github.com/QuantumNous/new-api/setting/operation_setting"
 	"gorm.io/gorm"
 )
 
@@ -17,10 +20,107 @@ var (
 	ErrSelfRefillLimitReached = errors.New("self refill monthly limit reached")
 )
 
-const groupQuotaResetBatchSize = 200
+const (
+	groupQuotaResetBatchSize = 200
+
+	// legacyMonthlyResetGroupQuotaKey held the group to monthly reset balance
+	// map before the group refill rules.
+	legacyMonthlyResetGroupQuotaKey = operation_setting.QuotaRefillSettingName + ".monthly_reset_group_quota"
+)
+
+// MigrateGroupRefillRules merges the two settings that used to hold a group's
+// refill rule, the monthly reset balances and the self_refill part of the group
+// policies, into the group refill rules. Rules that are already saved win. A
+// value it cannot read leaves every option as it was.
+func MigrateGroupRefillRules() error {
+	if DB == nil {
+		return errors.New("database is not initialized")
+	}
+	return DB.Transaction(func(tx *gorm.DB) error {
+		var options []Option
+		if err := lockForUpdate(tx).Where(map[string]any{"key": []string{
+			legacyMonthlyResetGroupQuotaKey,
+			group_policy_setting.PoliciesOptionKey,
+			operation_setting.QuotaRefillGroupRulesOptionKey,
+		}}).Find(&options).Error; err != nil {
+			return fmt.Errorf("read quota refill options: %w", err)
+		}
+		stored := make(map[string]string, len(options))
+		for _, option := range options {
+			stored[option.Key] = option.Value
+		}
+
+		rules := map[string]operation_setting.GroupRefillRule{}
+		monthlyQuotas := map[string]int{}
+		rawQuotas, hasMonthlyQuotas := stored[legacyMonthlyResetGroupQuotaKey]
+		if strings.TrimSpace(rawQuotas) != "" {
+			if err := common.UnmarshalJsonStr(rawQuotas, &monthlyQuotas); err != nil {
+				return fmt.Errorf("read option %s: %w", legacyMonthlyResetGroupQuotaKey, err)
+			}
+		}
+		for group, quota := range monthlyQuotas {
+			rules[group] = operation_setting.GroupRefillRule{MonthlyResetQuota: &quota}
+		}
+
+		var legacyPolicies map[string]struct {
+			group_policy_setting.GroupPolicy
+			SelfRefill *operation_setting.SelfRefillRule `json:"self_refill"`
+		}
+		if raw := stored[group_policy_setting.PoliciesOptionKey]; strings.TrimSpace(raw) != "" {
+			if err := common.UnmarshalJsonStr(raw, &legacyPolicies); err != nil {
+				return fmt.Errorf("read option %s: %w", group_policy_setting.PoliciesOptionKey, err)
+			}
+		}
+		policies := make(map[string]group_policy_setting.GroupPolicy, len(legacyPolicies))
+		hasSelfRefill := false
+		for group, policy := range legacyPolicies {
+			if policy.SelfRefill != nil {
+				hasSelfRefill = true
+				rule := rules[group]
+				rule.SelfRefill = policy.SelfRefill
+				rules[group] = rule
+				if len(policy.AllowedModels) == 0 && len(policy.DeniedModels) == 0 {
+					continue // the policy only held the refill rule
+				}
+			}
+			policies[group] = policy.GroupPolicy
+		}
+		if !hasMonthlyQuotas && !hasSelfRefill {
+			return nil
+		}
+
+		if _, saved := stored[operation_setting.QuotaRefillGroupRulesOptionKey]; !saved && len(rules) > 0 {
+			encoded, err := common.Marshal(rules)
+			if err != nil {
+				return err
+			}
+			if err := operation_setting.ValidateQuotaRefillOption(operation_setting.QuotaRefillGroupRulesOptionKey, string(encoded)); err != nil {
+				return err
+			}
+			if err := tx.Create(&Option{Key: operation_setting.QuotaRefillGroupRulesOptionKey, Value: string(encoded)}).Error; err != nil {
+				return err
+			}
+		}
+		if hasSelfRefill {
+			encoded, err := common.Marshal(policies)
+			if err != nil {
+				return err
+			}
+			if err := tx.Save(&Option{Key: group_policy_setting.PoliciesOptionKey, Value: string(encoded)}).Error; err != nil {
+				return err
+			}
+		}
+		if hasMonthlyQuotas {
+			if err := tx.Delete(&Option{Key: legacyMonthlyResetGroupQuotaKey}).Error; err != nil {
+				return err
+			}
+		}
+		return bumpSyncTopic(tx, SyncTopicOptions)
+	})
+}
 
 // SelfRefillUsage counts a user's self refills in one calendar month, so the
-// group policy can cap them.
+// group refill rule can cap them.
 type SelfRefillUsage struct {
 	Id           int    `json:"id"`
 	UserId       int    `json:"user_id" gorm:"not null;uniqueIndex:idx_self_refill_usage_user_period,priority:1"`
@@ -41,7 +141,7 @@ func GetSelfRefillUsage(userID int, period string) (SelfRefillUsage, error) {
 // SelfRefillBalance returns the balance a refill under rule would set, or why
 // the refill is not allowed. A monthly quota limit can lower the balance below
 // the rule's target.
-func SelfRefillBalance(rule group_policy_setting.SelfRefillRule, quota int, usage SelfRefillUsage) (int, error) {
+func SelfRefillBalance(rule operation_setting.SelfRefillRule, quota int, usage SelfRefillUsage) (int, error) {
 	if !rule.Enabled {
 		return 0, ErrSelfRefillDisabled
 	}
@@ -84,7 +184,7 @@ func SelfRefillUserQuota(userID int, period string) (*UserQuotaAdjustment, error
 		if err := tx.Where("user_id = ? AND period = ?", userID, period).Limit(1).Find(&usage).Error; err != nil {
 			return err
 		}
-		after, err := SelfRefillBalance(group_policy_setting.SelfRefillRuleFor(user.Group), user.Quota, usage)
+		after, err := SelfRefillBalance(operation_setting.SelfRefillRuleFor(user.Group), user.Quota, usage)
 		if err != nil {
 			return err
 		}

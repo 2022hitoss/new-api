@@ -499,6 +499,9 @@ func InitResources() error {
 		if err := model.MigrateSensitiveWords(); err != nil {
 			common.SysError(common.LogText("failed to migrate sensitive words: %s", err.Error()))
 		}
+		if err := model.MigrateGroupRefillRules(); err != nil {
+			common.SysError(common.LogText("failed to migrate group refill rules: %s", err.Error()))
+		}
 	}
 	model.InitOptionMap()
 

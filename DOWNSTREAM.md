@@ -488,3 +488,39 @@ Manual merge of `QuantumNous/new-api` `main` (75 commits since rc.52's base
   from `main`.
 - **New table** `batch_update_receipts` (AutoMigrate), used by batched accounting
   writes.
+
+## Quota refill settings on one page (2026-12-24)
+
+A group's monthly reset balance ("Quota Refill" page) and its self refill rule
+("Group Policies" page) are now one group rule on System settings → Billing →
+"Quota Refill". "Group Policies" only holds the model allow and deny lists.
+This replaces the setting layout described in "Monthly quota reset & self
+refill" and "Group self refill rules"; how resets and refills run is unchanged.
+
+- **Setting**: `quota_refill_setting.group_rules`, a JSON object
+  `{"<group>": {"monthly_reset_quota": n, "self_refill": {enabled, threshold,
+  target, monthly_count_limit, monthly_quota_limit}}}`. Both parts are optional:
+  without `monthly_reset_quota` the group is not reset, and without
+  `self_refill` it uses the default rule (`self_refill_*`, no monthly limits).
+  It is kept as text, so an unreadable value turns refills and resets off
+  instead of lifting the limits. Validated on save. The switches
+  `monthly_reset_enabled` and `self_refill_enabled` are unchanged.
+- **Removed**: option `quota_refill_setting.monthly_reset_group_quota` and the
+  `self_refill` field of `group_policy_setting.policies`. The rule type and
+  `SelfRefillRuleFor` moved from `group_policy_setting` to `operation_setting`.
+- **Migration**: `model.MigrateGroupRefillRules` runs on the master node at
+  startup, before the options load. In one transaction it merges the two old
+  settings into `group_rules`, removes them, and drops policies that only held a
+  refill rule. It is idempotent, saved `group_rules` win, and an unreadable value
+  leaves everything as it was. **Rolling back** to an older image does not
+  restore the old settings; restore the two option rows from a backup.
+- **UI**: one dialog per group sets the reset balance and the self refill rule
+  (default, custom or off). The page saves `group_rules` before
+  `monthly_reset_enabled`, because enabling the reset can run it right away. The
+  dialog stops its submit event, which otherwise bubbles through the React
+  portal and saves the settings page before the rule is in it.
+- Upstream files touched: `main.go` (migration call),
+  `common/log_text.zh-CN.json` (1 line), `web/src/i18n/locales/*.json`.
+- New file: `billing/group-refill-rules.ts`. Renamed:
+  `billing/group-quota-dialog.tsx` → `group-refill-rule-dialog.tsx`,
+  `billing/group-quota-visual-editor.tsx` → `group-refill-rules-editor.tsx`.
