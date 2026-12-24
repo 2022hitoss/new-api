@@ -26,22 +26,22 @@ func quotaRefillTestUserQuota(t *testing.T, id int) int {
 	return user.Quota
 }
 
-// setSelfRefillConfig sets the global self refill to threshold 10 / target 100
-// and the group policies to policies, restoring both after the test.
-func setSelfRefillConfig(t *testing.T, policies string) {
+// setSelfRefillConfig sets the default self refill to threshold 10 / target 100
+// and the group refill rules to rules, restoring both after the test.
+func setSelfRefillConfig(t *testing.T, rules string) {
 	t.Helper()
 	require.NoError(t, config.GlobalConfig.LoadFromDB(map[string]string{
 		operation_setting.QuotaRefillSelfRefillEnabledOptionKey:   "true",
 		operation_setting.QuotaRefillSelfRefillThresholdOptionKey: "10",
 		operation_setting.QuotaRefillSelfRefillTargetOptionKey:    "100",
-		group_policy_setting.PoliciesOptionKey:                    policies,
+		operation_setting.QuotaRefillGroupRulesOptionKey:          rules,
 	}))
 	t.Cleanup(func() {
 		require.NoError(t, config.GlobalConfig.LoadFromDB(map[string]string{
 			operation_setting.QuotaRefillSelfRefillEnabledOptionKey:   "false",
 			operation_setting.QuotaRefillSelfRefillThresholdOptionKey: "0",
 			operation_setting.QuotaRefillSelfRefillTargetOptionKey:    "0",
-			group_policy_setting.PoliciesOptionKey:                    "",
+			operation_setting.QuotaRefillGroupRulesOptionKey:          "",
 		}))
 	})
 }
@@ -51,7 +51,7 @@ func setQuotaRefillTestUserQuota(t *testing.T, id, quota int) {
 	require.NoError(t, DB.Model(&User{}).Where("id = ?", id).Update("quota", quota).Error)
 }
 
-func TestSelfRefillUserQuotaUsesGlobalRuleAndRecordsUsage(t *testing.T) {
+func TestSelfRefillUserQuotaUsesDefaultRuleAndRecordsUsage(t *testing.T) {
 	truncateTables(t)
 	setSelfRefillConfig(t, "")
 	user := createQuotaRefillTestUser(t, "refill-eligible", "default", common.UserStatusEnabled, 5)
@@ -82,21 +82,21 @@ func TestSelfRefillUserQuotaUsesGlobalRuleAndRecordsUsage(t *testing.T) {
 
 func TestSelfRefillUserQuotaRejectsWhenNotEligible(t *testing.T) {
 	cases := []struct {
-		name     string
-		group    string
-		quota    int
-		policies string
-		err      error
+		name  string
+		group string
+		quota int
+		rules string
+		err   error
 	}{
 		{name: "balance equals threshold", group: "default", quota: 10, err: ErrSelfRefillNotEligible},
 		{name: "balance above threshold", group: "default", quota: 50, err: ErrSelfRefillNotEligible},
-		{name: "target not above balance", group: "student", quota: 5, policies: `{"student":{"self_refill":{"enabled":true,"threshold":10,"target":5}}}`, err: ErrSelfRefillNotEligible},
-		{name: "group rule turned off", group: "student", quota: 5, policies: `{"student":{"self_refill":{"enabled":false}}}`, err: ErrSelfRefillDisabled},
+		{name: "target not above balance", group: "student", quota: 5, rules: `{"student":{"self_refill":{"enabled":true,"threshold":10,"target":5}}}`, err: ErrSelfRefillNotEligible},
+		{name: "group rule turned off", group: "student", quota: 5, rules: `{"student":{"self_refill":{"enabled":false}}}`, err: ErrSelfRefillDisabled},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			truncateTables(t)
-			setSelfRefillConfig(t, tc.policies)
+			setSelfRefillConfig(t, tc.rules)
 			user := createQuotaRefillTestUser(t, "refill-"+tc.name, tc.group, common.UserStatusEnabled, tc.quota)
 
 			adjustment, err := SelfRefillUserQuota(user.Id, "2026-11")
@@ -217,4 +217,113 @@ func TestResetGroupQuotasStopsOnCancelledContext(t *testing.T) {
 	require.ErrorIs(t, err, context.Canceled)
 	assert.Equal(t, 0, summary.ResetCount)
 	assert.Equal(t, 5, quotaRefillTestUserQuota(t, user.Id))
+}
+
+func TestGroupRefillRulesResolvePerGroup(t *testing.T) {
+	setSelfRefillConfig(t, `{"vip":{"monthly_reset_quota":200,"self_refill":{"enabled":true,"threshold":50,"target":500,"monthly_count_limit":2}},"student":{"monthly_reset_quota":0}}`)
+	defaultRule := operation_setting.SelfRefillRule{Enabled: true, Threshold: 10, Target: 100}
+
+	assert.Equal(t, operation_setting.SelfRefillRule{Enabled: true, Threshold: 50, Target: 500, MonthlyCountLimit: 2}, operation_setting.SelfRefillRuleFor("vip"))
+	assert.Equal(t, defaultRule, operation_setting.SelfRefillRuleFor("student"), "a rule without self_refill keeps the default")
+	assert.Equal(t, defaultRule, operation_setting.SelfRefillRuleFor("default"))
+	assert.Equal(t, map[string]int{"vip": 200, "student": 0}, operation_setting.MonthlyResetGroupQuotas(), "a zero balance is a balance")
+
+	setSelfRefillConfig(t, `{"vip":`)
+	assert.False(t, operation_setting.SelfRefillRuleFor("default").Enabled, "unreadable rules must not lift the limits")
+	assert.Empty(t, operation_setting.MonthlyResetGroupQuotas())
+}
+
+func TestValidateGroupRefillRulesOption(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		value string
+		ok    bool
+	}{
+		{name: "empty", value: "", ok: true},
+		{name: "reset and self refill", value: `{"vip":{"monthly_reset_quota":0,"self_refill":{"enabled":true,"threshold":10,"target":100,"monthly_count_limit":3,"monthly_quota_limit":500}}}`, ok: true},
+		{name: "self refill off ignores target", value: `{"vip":{"self_refill":{"enabled":false}}}`, ok: true},
+		{name: "not json", value: "["},
+		{name: "empty group", value: `{" ":{"monthly_reset_quota":1}}`},
+		{name: "negative reset balance", value: `{"vip":{"monthly_reset_quota":-1}}`},
+		{name: "reset balance above the wallet limit", value: `{"vip":{"monthly_reset_quota":9007199254740992}}`},
+		{name: "target not above threshold", value: `{"vip":{"self_refill":{"enabled":true,"threshold":100,"target":100}}}`},
+		{name: "negative quota limit", value: `{"vip":{"self_refill":{"enabled":true,"threshold":10,"target":100,"monthly_quota_limit":-1}}}`},
+		{name: "too many refills", value: `{"vip":{"self_refill":{"enabled":true,"threshold":10,"target":100,"monthly_count_limit":10001}}}`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			err := validateOptionValue(operation_setting.QuotaRefillGroupRulesOptionKey, tc.value)
+			if tc.ok {
+				assert.NoError(t, err)
+			} else {
+				assert.Error(t, err)
+			}
+		})
+	}
+}
+
+func TestMigrateGroupRefillRules(t *testing.T) {
+	const rulesKey = operation_setting.QuotaRefillGroupRulesOptionKey
+	const policiesKey = group_policy_setting.PoliciesOptionKey
+	const refill = `{"enabled":true,"threshold":10,"target":100,"monthly_count_limit":3,"monthly_quota_limit":0}`
+	for _, tc := range []struct {
+		name    string
+		options map[string]string
+		want    map[string]string
+		fails   bool
+	}{
+		{
+			name: "merges both settings and keeps the model policies",
+			options: map[string]string{
+				legacyMonthlyResetGroupQuotaKey: `{"vip":200,"default":0}`,
+				policiesKey:                     `{"vip":{"allowed_models":["gpt-*"],"denied_models":[],"self_refill":` + refill + `},"student":{"allowed_models":[],"denied_models":[],"self_refill":` + refill + `},"guest":{"allowed_models":[],"denied_models":["*opus*"]}}`,
+			},
+			want: map[string]string{
+				rulesKey:    `{"vip":{"monthly_reset_quota":200,"self_refill":` + refill + `},"default":{"monthly_reset_quota":0},"student":{"self_refill":` + refill + `}}`,
+				policiesKey: `{"vip":{"allowed_models":["gpt-*"],"denied_models":[]},"guest":{"allowed_models":[],"denied_models":["*opus*"]}}`,
+			},
+		},
+		{
+			name:    "saved rules win",
+			options: map[string]string{legacyMonthlyResetGroupQuotaKey: `{"vip":200}`, rulesKey: `{"vip":{"monthly_reset_quota":300}}`},
+			want:    map[string]string{rulesKey: `{"vip":{"monthly_reset_quota":300}}`},
+		},
+		{
+			name:    "model policies alone are left as they are",
+			options: map[string]string{policiesKey: `{"guest":{"denied_models":["*opus*"]}}`},
+			want:    map[string]string{policiesKey: `{"guest":{"denied_models":["*opus*"]}}`},
+		},
+		{
+			name:    "an unreadable value changes nothing",
+			options: map[string]string{legacyMonthlyResetGroupQuotaKey: `{"vip":200}`, policiesKey: `{"vip":`},
+			want:    map[string]string{legacyMonthlyResetGroupQuotaKey: `{"vip":200}`, policiesKey: `{"vip":`},
+			fails:   true,
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			db := useFrontendOptionMigrationDB(t)
+			require.NoError(t, db.AutoMigrate(&SystemTask{}))
+			for key, value := range tc.options {
+				require.NoError(t, db.Create(&Option{Key: key, Value: value}).Error)
+			}
+
+			for range 2 { // a second start changes nothing
+				err := MigrateGroupRefillRules()
+				if tc.fails {
+					require.Error(t, err)
+				} else {
+					require.NoError(t, err)
+				}
+				var options []Option
+				require.NoError(t, db.Find(&options).Error)
+				require.Len(t, options, len(tc.want))
+				for _, option := range options {
+					if tc.fails {
+						assert.Equal(t, tc.want[option.Key], option.Value)
+					} else {
+						assert.JSONEq(t, tc.want[option.Key], option.Value)
+					}
+				}
+			}
+		})
+	}
 }

@@ -535,6 +535,7 @@
   "failed to marshal other info: channel_id=%d, tag=%s, name=%s, error=%v": "序列化渠道的 other_info 失败: channel_id=%d, tag=%s, name=%s, error=%v",
   "failed to marshal setting: %s": "序列化用户设置失败: %s",
   "failed to marshal setting: channel_id=%d, error=%v": "序列化渠道设置失败: channel_id=%d, error=%v",
+  "failed to migrate group refill rules: %s": "迁移分组额度补充规则失败: %s",
   "failed to migrate options primary key: %s": "为 options 表补主键失败: %s",
   "failed to migrate retired frontend options: %s": "迁移旧前端的配置项失败: %s",
   "failed to migrate sensitive words: %s": "迁移敏感词设置失败: %s",

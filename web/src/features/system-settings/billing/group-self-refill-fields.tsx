@@ -28,33 +28,39 @@ import {
   FormMessage,
 } from '@/components/ui/form'
 import { Input } from '@/components/ui/input'
-import { Switch } from '@/components/ui/switch'
+import {
+  Select,
+  SelectContent,
+  SelectGroup,
+  SelectItem,
+  SelectTrigger,
+  SelectValue,
+} from '@/components/ui/select'
 import { getCurrencyLabel } from '@/lib/currency'
 import { getEditableQuotaStep } from '@/lib/format'
 
-import {
-  SettingsSwitchContent,
-  SettingsSwitchItem,
-} from '../components/settings-form-layout'
 import { safeNumberFieldProps } from '../utils/numeric-field'
-import type { GroupPolicyFormValues } from './group-policies'
+import type { GroupRefillRuleFormValues } from './group-refill-rules'
 
 type GroupSelfRefillFieldsProps = {
-  form: UseFormReturn<GroupPolicyFormValues>
+  form: UseFormReturn<GroupRefillRuleFormValues>
 }
 
-type AmountFieldName =
-  | 'refillThreshold'
-  | 'refillTarget'
-  | 'refillCountLimit'
-  | 'refillQuotaLimit'
+type AmountFieldName = 'threshold' | 'target' | 'countLimit' | 'quotaLimit'
 
-/** Self refill part of the group policy dialog. */
+/** Self refill part of the group refill rule dialog. */
 export function GroupSelfRefillFields(props: GroupSelfRefillFieldsProps) {
   const { t } = useTranslation()
   const currency = getCurrencyLabel()
-  const custom = props.form.watch('refillCustom')
-  const enabled = props.form.watch('refillEnabled')
+  const mode = props.form.watch('selfRefillMode')
+  const modeOptions: {
+    value: GroupRefillRuleFormValues['selfRefillMode']
+    label: string
+  }[] = [
+    { value: 'default', label: t('Default rule') },
+    { value: 'custom', label: t('Custom rule') },
+    { value: 'off', label: t('Off') },
+  ]
 
   const amountFields: {
     name: AmountFieldName
@@ -63,25 +69,25 @@ export function GroupSelfRefillFields(props: GroupSelfRefillFieldsProps) {
     step: number
   }[] = [
     {
-      name: 'refillThreshold',
+      name: 'threshold',
       label: t('Refill threshold ({{currency}})', { currency }),
       description: t('Refill is allowed while the balance is below this.'),
       step: getEditableQuotaStep(),
     },
     {
-      name: 'refillTarget',
+      name: 'target',
       label: t('Refill target ({{currency}})', { currency }),
       description: t('A refill sets the balance to this.'),
       step: getEditableQuotaStep(),
     },
     {
-      name: 'refillCountLimit',
+      name: 'countLimit',
       label: t('Refills per month'),
       description: t('0 means no limit.'),
       step: 1,
     },
     {
-      name: 'refillQuotaLimit',
+      name: 'quotaLimit',
       label: t('Refill quota per month ({{currency}})', { currency }),
       description: t(
         'Total added by refills in a month. The refill that reaches it adds only the rest. 0 means no limit.'
@@ -94,46 +100,39 @@ export function GroupSelfRefillFields(props: GroupSelfRefillFieldsProps) {
     <div className='space-y-4'>
       <FormField
         control={props.form.control}
-        name='refillCustom'
+        name='selfRefillMode'
         render={({ field }) => (
-          <SettingsSwitchItem>
-            <SettingsSwitchContent>
-              <FormLabel>{t('Group self refill rule')}</FormLabel>
-              <FormDescription>
-                {t(
-                  'Replace the global self refill setting for this group. When off, the group uses the global setting without monthly limits.'
-                )}
-              </FormDescription>
-            </SettingsSwitchContent>
+          <FormItem>
+            <FormLabel>{t('Self Refill')}</FormLabel>
             <FormControl>
-              <Switch checked={field.value} onCheckedChange={field.onChange} />
+              <Select
+                items={modeOptions}
+                value={field.value}
+                onValueChange={field.onChange}
+              >
+                <SelectTrigger className='w-full' aria-label={t('Self Refill')}>
+                  <SelectValue />
+                </SelectTrigger>
+                <SelectContent alignItemWithTrigger={false}>
+                  <SelectGroup>
+                    {modeOptions.map((option) => (
+                      <SelectItem key={option.value} value={option.value}>
+                        {option.label}
+                      </SelectItem>
+                    ))}
+                  </SelectGroup>
+                </SelectContent>
+              </Select>
             </FormControl>
-          </SettingsSwitchItem>
+            <FormDescription>
+              {t(
+                'A custom rule replaces the default rule for this group and can have monthly limits.'
+              )}
+            </FormDescription>
+          </FormItem>
         )}
       />
-      {custom && (
-        <FormField
-          control={props.form.control}
-          name='refillEnabled'
-          render={({ field }) => (
-            <SettingsSwitchItem>
-              <SettingsSwitchContent>
-                <FormLabel>{t('Allow self refill')}</FormLabel>
-                <FormDescription>
-                  {t('When off, users in this group cannot refill at all.')}
-                </FormDescription>
-              </SettingsSwitchContent>
-              <FormControl>
-                <Switch
-                  checked={field.value}
-                  onCheckedChange={field.onChange}
-                />
-              </FormControl>
-            </SettingsSwitchItem>
-          )}
-        />
-      )}
-      {custom && enabled && (
+      {mode === 'custom' && (
         <div className='grid gap-4 sm:grid-cols-2'>
           {amountFields.map((item) => (
             <FormField
