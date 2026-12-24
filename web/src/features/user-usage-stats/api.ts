@@ -23,6 +23,8 @@ import type { UserUsageStatsResponse } from './types'
 export async function getUserUsageStats(params: {
   start_timestamp: number
   end_timestamp: number
+  /** JSON array of ModelMultiplier; omitted when there are no rules. */
+  model_multipliers?: string
 }) {
   const res = await api.get<UserUsageStatsResponse>('/api/data/users/usage', {
     params,

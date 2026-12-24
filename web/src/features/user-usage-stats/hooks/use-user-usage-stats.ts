@@ -16,29 +16,42 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 
 For commercial licensing, please contact support@quantumnous.com
 */
-import { useQuery } from '@tanstack/react-query'
+import { queryOptions, useQuery } from '@tanstack/react-query'
 
 import { requireServerSuccess } from '@/lib/server-error-message'
 import { dateToUnixTimestamp } from '@/lib/time'
 
 import { getUserUsageStats } from '../api'
 import type { UsageStatsRange } from '../lib/time-range'
+import type { ModelMultiplier } from '../types'
 
-export function useUserUsageStats(range: UsageStatsRange) {
+export function userUsageStatsQueryOptions(
+  range: UsageStatsRange,
+  multipliers: ModelMultiplier[]
+) {
   const startTimestamp = dateToUnixTimestamp(range.start)
   const endTimestamp = dateToUnixTimestamp(range.end)
 
-  return useQuery({
-    queryKey: ['user-usage-stats', startTimestamp, endTimestamp],
+  return queryOptions({
+    queryKey: ['user-usage-stats', startTimestamp, endTimestamp, multipliers],
     queryFn: async () => {
       const response = requireServerSuccess(
         await getUserUsageStats({
           start_timestamp: startTimestamp,
           end_timestamp: endTimestamp,
+          model_multipliers:
+            multipliers.length > 0 ? JSON.stringify(multipliers) : undefined,
         })
       )
       return response.data ?? []
     },
     staleTime: 60_000,
   })
+}
+
+export function useUserUsageStats(
+  range: UsageStatsRange,
+  multipliers: ModelMultiplier[]
+) {
+  return useQuery(userUsageStatsQueryOptions(range, multipliers))
 }
