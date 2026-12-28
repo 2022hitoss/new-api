@@ -552,3 +552,27 @@ to be removed after the New Year.
 - **Turn off**: drop the table (and the function
   `annual_recap_reports_read_only`); the banner disappears without a deploy.
   **Remove**: revert the pull request.
+
+## Custom message for banned users' API requests (2026-12-28)
+
+Admins can set the text that an API key request of a disabled account receives.
+System settings → Security → "Account ban message".
+
+- **Setting**: `user_ban_setting.message` in
+  `setting/operation_setting/user_ban_setting.go`, saved through the generic
+  `PUT /api/option/`. One text for every user and language; blank keeps the
+  built-in translated text. At most 500 characters. Text that
+  `common.PublicErrorText` would replace with a network error, such as an
+  `IP:port` address, is rejected on save.
+- **Response**: `TokenAuth` and `TokenAuthReadOnly` still answer 403. Both now
+  always carry the code `user_banned`: `error.code` (was empty) on relay
+  routes, and a new top-level `code` on `/api/usage/token` and
+  `/api/log/token`. Console login and access token messages are unchanged, and
+  so are task plugins that write their own error body (`earlyNativeError`).
+- Upstream files touched: `middleware/auth.go` (2 call sites + 1 helper),
+  `middleware/auth_test.go` (1 test), `model/option.go` (validation hook),
+  `relaykit/types/error.go` (1 constant),
+  `web/src/features/system-settings/{types.ts,security/index.tsx,security/section-registry.tsx}`,
+  `web/src/i18n/locales/*.json` (4 keys).
+- New files: `setting/operation_setting/user_ban_setting.go`,
+  `security/user-ban-message-section.tsx` (+ `__tests__/`).

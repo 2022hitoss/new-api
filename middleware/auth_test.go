@@ -16,6 +16,7 @@ import (
 	"github.com/QuantumNous/new-api/model"
 	"github.com/QuantumNous/new-api/service"
 	"github.com/QuantumNous/new-api/service/authz"
+	"github.com/QuantumNous/new-api/setting/operation_setting"
 	"github.com/gin-gonic/gin"
 	"github.com/glebarez/sqlite"
 	"github.com/golang-jwt/jwt/v5"
@@ -411,6 +412,76 @@ func TestTokenAuthRejectsKeysOfDeletedUser(t *testing.T) {
 				response := request(path, key)
 				assert.Equal(t, http.StatusUnauthorized, response.Code, path)
 				assert.Contains(t, response.Body.String(), `"message":"无效的令牌`, path)
+			}
+		})
+	}
+}
+
+// A disabled account's API key requests get the administrator's message when one
+// is set, and always the user_banned code. A rejected value keeps the old one.
+func TestTokenAuthBannedUserMessage(t *testing.T) {
+	require.NoError(t, i18n.Init())
+	gin.SetMode(gin.TestMode)
+	setupDashboardAuthMiddlewareTest(t)
+	require.NoError(t, model.DB.AutoMigrate(&model.Token{}))
+	t.Setenv("LOG_SQL_DSN", "")
+	require.NoError(t, model.InitLogDB())
+	previousOptions := common.OptionMap
+	common.OptionMap = map[string]string{}
+	t.Cleanup(func() {
+		assert.NoError(t, model.UpdateOption(operation_setting.UserBanMessageOptionKey, ""))
+		common.OptionMap = previousOptions
+	})
+
+	user := createMiddlewarePATUser(t, "banned-key-owner", "banned-key-owner-pat")
+	require.NoError(t, model.DB.Model(user).Update("status", common.UserStatusDisabled).Error)
+	const key = "bannedownerkey0123456789abcdefghijklmnopqrstuvwxy"
+	require.NoError(t, model.DB.Create(&model.Token{
+		UserId: user.Id, Key: key, Name: "owner key", Status: common.TokenStatusEnabled,
+		ExpiredTime: -1, UnlimitedQuota: true,
+	}).Error)
+
+	router := gin.New()
+	router.Use(func(c *gin.Context) { c.Set(common.RequestIdKey, "req-1") })
+	router.GET("/v1/chat/completions", TokenAuth(), func(c *gin.Context) { c.Status(http.StatusOK) })
+	router.GET("/api/usage/token", TokenAuthReadOnly(), func(c *gin.Context) { c.Status(http.StatusOK) })
+
+	const custom = "账户已停用 / Account suspended, contact admin@example.com"
+	for _, tc := range []struct {
+		name    string
+		value   string
+		wantErr bool
+		want    string
+	}{
+		{name: "blank keeps the translated text", value: "", want: "用户已被封禁"},
+		{name: "configured message", value: custom, want: custom},
+		{name: "too long is rejected", value: strings.Repeat("封", 501), wantErr: true, want: custom},
+		{name: "text hidden as a network error is rejected", value: "Contact 10.0.0.1:8080", wantErr: true, want: custom},
+		{name: "500 characters are accepted", value: strings.Repeat("封", 500), want: strings.Repeat("封", 500)},
+		{name: "whitespace restores the translated text", value: " \n ", want: "用户已被封禁"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			err := model.UpdateOption(operation_setting.UserBanMessageOptionKey, tc.value)
+			if tc.wantErr {
+				require.Error(t, err)
+			} else {
+				require.NoError(t, err)
+			}
+			for path, body := range map[string]any{
+				"/v1/chat/completions": gin.H{"error": gin.H{
+					"message": tc.want + " (request id: req-1)", "type": "new_api_error", "code": "user_banned",
+				}},
+				"/api/usage/token": gin.H{"success": false, "message": tc.want, "code": "user_banned"},
+			} {
+				req := httptest.NewRequest(http.MethodGet, path, nil)
+				req.Header.Set("Authorization", "Bearer sk-"+key)
+				req.Header.Set("Accept-Language", "zh-CN")
+				response := httptest.NewRecorder()
+				router.ServeHTTP(response, req)
+				assert.Equal(t, http.StatusForbidden, response.Code, path)
+				want, err := common.Marshal(body)
+				require.NoError(t, err)
+				assert.JSONEq(t, string(want), response.Body.String(), path)
 			}
 		})
 	}
