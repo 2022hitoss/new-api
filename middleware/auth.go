@@ -17,6 +17,7 @@ import (
 	"github.com/QuantumNous/new-api/relaykit/types"
 	"github.com/QuantumNous/new-api/service"
 	"github.com/QuantumNous/new-api/service/authz"
+	"github.com/QuantumNous/new-api/setting/operation_setting"
 	"github.com/QuantumNous/new-api/setting/ratio_setting"
 
 	"github.com/gin-gonic/gin"
@@ -452,6 +453,15 @@ func TokenOrUserAuth() func(c *gin.Context) {
 	}
 }
 
+// userBannedMessage is the text an API key request of a disabled account gets:
+// the administrator's message, or the built-in one in the reader's language.
+func userBannedMessage(c *gin.Context) string {
+	if message := operation_setting.UserBanMessage(); message != "" {
+		return message
+	}
+	return common.TranslateMessage(c, i18n.MsgAuthUserBanned)
+}
+
 // TokenAuthReadOnly 宽松版本的令牌认证中间件，用于只读查询接口。
 // 只验证令牌 key 是否存在，不检查过期时间和额度。
 // 即使令牌已过期或已耗尽，也允许访问；已禁用的令牌会被拒绝。
@@ -518,7 +528,7 @@ func TokenAuthReadOnly() func(c *gin.Context) {
 			return
 		}
 		if userCache.Status != common.UserStatusEnabled {
-			common.ApiErrorStatus(c, http.StatusForbidden, errors.New(common.TranslateMessage(c, i18n.MsgAuthUserBanned)))
+			common.ApiErrorStatus(c, http.StatusForbidden, errors.New(userBannedMessage(c)), gin.H{"code": types.ErrorCodeUserBanned})
 			c.Abort()
 			return
 		}
@@ -621,7 +631,7 @@ func TokenAuth() func(c *gin.Context) {
 		}
 		userEnabled := userCache.Status == common.UserStatusEnabled
 		if !userEnabled {
-			abortTokenAuthMessage(c, http.StatusForbidden, common.TranslateMessage(c, i18n.MsgAuthUserBanned))
+			abortTokenAuthMessage(c, http.StatusForbidden, userBannedMessage(c), types.ErrorCodeUserBanned)
 			return
 		}
 

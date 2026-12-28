@@ -250,6 +250,9 @@ func validateOptionValue(key string, value string) error {
 	if err := operation_setting.ValidateTokenKeyOption(key, value); err != nil {
 		return err
 	}
+	if err := operation_setting.ValidateUserBanOption(key, value); err != nil {
+		return err
+	}
 	if err := operation_setting.ValidatePricingAutoSyncOption(key, value); err != nil {
 		return err
 	}

@@ -21,6 +21,7 @@ import { SSRFSection } from '../request-limits/ssrf-section'
 import { TokenLimitSection } from '../request-limits/token-limit-section'
 import type { SecuritySettings } from '../types'
 import { createSectionRegistry } from '../utils/section-registry'
+import { UserBanMessageSection } from './user-ban-message-section'
 
 const SECURITY_SECTIONS = [
   {
@@ -74,6 +75,15 @@ const SECURITY_SECTIONS = [
           'token_setting.max_user_tokens':
             settings['token_setting.max_user_tokens'],
         }}
+      />
+    ),
+  },
+  {
+    id: 'user-ban-message',
+    titleKey: 'Account ban message',
+    build: (settings: SecuritySettings) => (
+      <UserBanMessageSection
+        defaultValue={settings['user_ban_setting.message'] ?? ''}
       />
     ),
   },
