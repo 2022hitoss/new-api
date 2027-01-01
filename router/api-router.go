@@ -3,7 +3,6 @@ package router
 import (
 	"net/http"
 
-	"github.com/QuantumNous/new-api/annualrecap"
 	"github.com/QuantumNous/new-api/controller"
 	"github.com/QuantumNous/new-api/middleware"
 	"github.com/QuantumNous/new-api/service/authz"
@@ -132,7 +131,6 @@ func SetApiRouter(router *gin.Engine) {
 				selfRoute.GET("/topup/self", controller.GetUserTopUps)
 				selfRoute.POST("/topup", middleware.CriticalRateLimit(), controller.TopUp)
 				selfRoute.POST("/pay", middleware.CriticalRateLimit(), controller.RequestEpay)
-				selfRoute.GET("/self/annual-recap", annualrecap.GetSelf)
 				selfRoute.GET("/self/refill", controller.GetSelfRefillInfo)
 				selfRoute.POST("/self/refill", middleware.CriticalRateLimit(), middleware.UserCriticalRateLimit("self-refill"), controller.SelfRefill)
 				selfRoute.POST("/amount", controller.RequestAmount)
