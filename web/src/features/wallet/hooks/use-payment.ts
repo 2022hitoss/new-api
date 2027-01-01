@@ -90,8 +90,17 @@ export function usePayment() {
   // Typing a new quantity or choosing another method supersedes an in-flight quote.
   const latestQuote = useRef(0)
   const calculatePaymentAmount = useCallback(
-    async (topupAmount: number, paymentType: string, confirm = false) => {
+    async (
+      topupAmount: number,
+      paymentType: string | undefined,
+      confirm = false
+    ) => {
       const id = ++latestQuote.current
+      if (!paymentType || topupAmount <= 0) {
+        setAmount(0)
+        setCalculating(false)
+        return 0
+      }
       setCalculating(true)
       try {
         const quote = await requestPaymentAmount(topupAmount, paymentType)
@@ -148,7 +157,10 @@ export function usePayment() {
         if (!isStripe && response.data) {
           const url = (response as unknown as { url?: string }).url
           if (url) {
-            submitPaymentForm(url, response.data)
+            if (!submitPaymentForm(url, response.data)) {
+              toast.error(i18next.t('Payment request failed'))
+              return false
+            }
             toast.success(i18next.t('Redirecting to payment page...'))
             return true
           }
