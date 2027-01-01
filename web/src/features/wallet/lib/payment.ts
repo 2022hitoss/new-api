@@ -56,13 +56,36 @@ function isSafariBrowser(): boolean {
   )
 }
 
+function isSafePaymentRedirectUrl(url: string): boolean {
+  try {
+    const parsed = new URL(url, window.location.origin)
+    return parsed.protocol === 'http:' || parsed.protocol === 'https:'
+  } catch {
+    return false
+  }
+}
+
 /**
- * Submit payment form (for non-Stripe payments)
+ * Submit payment form (for non-Stripe payments), or redirect directly when
+ * the server created the order out-of-band and returned no form fields.
  */
 export function submitPaymentForm(
   url: string,
-  params: Record<string, unknown>
-): void {
+  params: Record<string, unknown>,
+  navigate: (targetUrl: string) => void = (targetUrl) => {
+    window.location.assign(targetUrl)
+  }
+): boolean {
+  if (!isSafePaymentRedirectUrl(url)) {
+    return false
+  }
+
+  const entries = Object.entries(params)
+  if (entries.length === 0) {
+    navigate(url)
+    return true
+  }
+
   const form = document.createElement('form')
   form.action = url
   form.method = 'POST'
@@ -73,7 +96,7 @@ export function submitPaymentForm(
   }
 
   // Add form parameters
-  Object.entries(params).forEach(([key, value]) => {
+  entries.forEach(([key, value]) => {
     const input = document.createElement('input')
     input.type = 'hidden'
     input.name = key
@@ -84,6 +107,7 @@ export function submitPaymentForm(
   document.body.appendChild(form)
   form.submit()
   document.body.removeChild(form)
+  return true
 }
 
 /**
@@ -153,50 +177,38 @@ export function getPaymentMinimum(
   return Math.max(minimum, method.min_topup ?? 0)
 }
 
-/** Seed the default quote and generated presets from the same provider. */
-export function getMinTopupAmount(info: TopupInfo | null): number {
-  return getPaymentMinimum(
-    info,
-    info?.pay_methods[0] ?? { type: getDefaultPaymentType(info) }
-  )
-}
-
-/** The amount input is shared by all available payment methods. */
-export function getLowestTopupAmount(info: TopupInfo | null): number {
-  if (!info) return DEFAULT_MIN_TOPUP
-  const minima = info.pay_methods.map((method) =>
-    getPaymentMinimum(info, method)
-  )
-  if (info.enable_waffo_topup && info.waffo_pay_methods?.length) {
-    minima.push(getPaymentMinimum(info, { type: PAYMENT_TYPES.WAFFO }))
+// Waffo lists its checkout buttons separately from the standard methods.
+function paymentMethods(
+  info: TopupInfo | null
+): Pick<PaymentMethod, 'type' | 'min_topup'>[] {
+  const methods = info?.pay_methods ?? []
+  if (info?.enable_waffo_topup && info.waffo_pay_methods?.length) {
+    return [...methods, { type: PAYMENT_TYPES.WAFFO }]
   }
-  if (minima.length) return Math.min(...minima)
-  return getMinTopupAmount(info)
+  if (methods.length) return methods
+  if (info?.enable_stripe_topup) return [{ type: PAYMENT_TYPES.STRIPE }]
+  if (info?.enable_waffo_topup) return [{ type: PAYMENT_TYPES.WAFFO }]
+  if (info?.enable_waffo_pancake_topup) {
+    return [{ type: PAYMENT_TYPES.WAFFO_PANCAKE }]
+  }
+  return [{ type: DEFAULT_PAYMENT_TYPE }]
 }
 
-export function getDefaultPaymentType(
-  info: TopupInfo | null,
-  amount?: number
-): string {
-  if (!info) return DEFAULT_PAYMENT_TYPE
-  const available = info.pay_methods.find(
+export function getMinTopupAmount(info: TopupInfo | null): number {
+  return getPaymentMinimum(info, paymentMethods(info)[0])
+}
+
+export function getLowestTopupAmount(info: TopupInfo | null): number {
+  return Math.min(
+    ...paymentMethods(info).map((method) => getPaymentMinimum(info, method))
+  )
+}
+
+export function getDefaultPaymentType(info: TopupInfo | null, amount?: number) {
+  return paymentMethods(info).find(
     (method) =>
       amount === undefined || amount >= getPaymentMinimum(info, method)
-  )
-  if (available) return available.type
-  if (
-    info.enable_waffo_topup &&
-    info.waffo_pay_methods?.length &&
-    (amount === undefined ||
-      amount >= (info.waffo_min_topup ?? DEFAULT_MIN_TOPUP))
-  ) {
-    return PAYMENT_TYPES.WAFFO
-  }
-  if (info.pay_methods.length) return info.pay_methods[0].type
-  if (info.enable_stripe_topup) return PAYMENT_TYPES.STRIPE
-  if (info.enable_waffo_topup) return PAYMENT_TYPES.WAFFO
-  if (info.enable_waffo_pancake_topup) return PAYMENT_TYPES.WAFFO_PANCAKE
-  return DEFAULT_PAYMENT_TYPE
+  )?.type
 }
 
 /**

@@ -576,3 +576,26 @@ System settings → Security → "Account ban message".
   `web/src/i18n/locales/*.json` (4 keys).
 - New files: `setting/operation_setting/user_ban_setting.go`,
   `security/user-ban-message-section.tsx` (+ `__tests__/`).
+
+## Merged upstream v1.0.0 (2027-01-01)
+
+Manual merge of `QuantumNous/new-api` `v1.0.0`
+(`6c4073c5522ea6324d5933aa2bce558573e1deda`, 75 commits since `b373c5feed4867f920b82c325d2a5cbe8bea603e`).
+The 3 commits upstream `main` already had after the tag are not included.
+
+- **Request policy**: upstream reads the saved monitor settings through
+  `StoredMonitorSetting` and adds `monitor_setting.channel_recovery_minutes`.
+  `model/request_policy.go` keeps the downstream `service_tier_policy.*` keys
+  next to them.
+- **Dashboard writes use POST**: the console now calls POST aliases instead of
+  PATCH/DELETE (`registerDashboardWrite` in `router/api-router.go`), because some
+  CDNs block those methods. The downstream service_tier settings tests expect
+  `api.post`. Register new downstream PATCH/DELETE panel routes the same way.
+- **Batched accounting** no longer uses `batch_update_receipts`. The table is
+  not created any more; databases that already have it keep it unused.
+- **Locales**: 47 upstream keys and 183 downstream keys, no overlap.
+- **CI check name**: upstream split the frontend job into two shards, which report
+  as `<name> (1)` and `<name> (2)`. The `main` ruleset requires a check named exactly
+  `Frontend typecheck and test`, so the shards are now `Frontend shard` and the
+  downstream `frontend-result` job in `ci.yml` reports their combined result under
+  the required name. Keep that job when syncing `ci.yml`.

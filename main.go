@@ -150,7 +150,7 @@ func main() {
 	go authz.StartPolicySync(common.SyncFrequency)
 
 	// 数据看板
-	go model.UpdateQuotaData()
+	stopDashboard := model.StartQuotaDataUpdater()
 
 	// CHANNEL_UPDATE_FREQUENCY schedules the update of all balances, a system
 	// task registered below.
@@ -200,10 +200,7 @@ func main() {
 	}
 	if common.BatchUpdateEnabled {
 		common.SysLog(common.LogText("batch update enabled with interval %ss", strconv.Itoa(common.BatchUpdateInterval)))
-		ctx, cancel := context.WithCancel(context.Background())
-		shutdown.stopUpdater = cancel
-		shutdown.updaterDone = model.InitBatchUpdater(ctx)
-		shutdown.flush = model.FlushBatchUpdate
+		shutdown.flush = model.InitBatchUpdater()
 	}
 
 	host := os.Getenv("HOST")
@@ -277,14 +274,17 @@ func main() {
 	defer cancel()
 	if err := srv.Shutdown(ctx); err != nil {
 		common.SysError(common.LogText("server forced to shutdown: %v", err))
+		_ = srv.Close()
 	}
-	// Allow container stop grace for HTTP/SSE plus 15s for producers, 5s for
-	// submitted work and the periodic writer, and 30s for final persistence.
+	// After HTTP/SSE allow 15s for producers, 5s for submitted work,
+	// 30s for batch accounting and 5s for dashboard statistics.
 	err = shutdownAccounting(shutdown, 15*time.Second, 5*time.Second, 30*time.Second)
-	// 内存中的看板数据保存入库，避免重启丢失未落库数据 (issue #5679)
-	if common.DataExportEnabled {
-		model.SaveQuotaDataCache()
+	// Leave room for database cleanup within the 3m compose grace period.
+	dashboard, cancelDashboard := context.WithTimeout(context.Background(), 5*time.Second)
+	if saveErr := stopDashboard(dashboard); saveErr != nil {
+		common.SysError(common.LogText("dashboard shutdown incomplete, recent statistics may be missing: %v", saveErr))
 	}
+	cancelDashboard()
 	if err != nil {
 		common.SysError(common.LogText("server exited with incomplete accounting drain: %v", err))
 	} else {
@@ -294,69 +294,57 @@ func main() {
 
 type httpConnectionContextKey struct{}
 
-// Shutdown does not wait for hijacked connections. Track handlers until their
-// deferred settlements finish, passing the original ResponseWriter through.
+// Server.Close can return before disconnected handlers finish settlement.
+// Only upgraded connections need to be closed here.
 type httpAccountingDrain struct {
-	handler     http.Handler
-	mu          sync.Mutex
-	connections map[net.Conn]int
-	done        chan struct{}
+	handler  http.Handler
+	mu       sync.RWMutex
+	active   sync.WaitGroup
+	upgraded sync.Map
+	done     chan struct{}
 }
 
 func (d *httpAccountingDrain) ServeHTTP(w http.ResponseWriter, r *http.Request) {
-	conn, _ := r.Context().Value(httpConnectionContextKey{}).(net.Conn)
-	d.mu.Lock()
+	// Stop admission before Wait, even on the forced-close path.
+	d.mu.RLock()
 	if d.done != nil {
-		d.mu.Unlock()
+		d.mu.RUnlock()
 		http.Error(w, http.StatusText(http.StatusServiceUnavailable), http.StatusServiceUnavailable)
 		return
 	}
-	if d.connections == nil {
-		d.connections = make(map[net.Conn]int)
+	d.active.Add(1)
+	defer d.active.Done()
+	if strings.EqualFold(r.Header.Get("Upgrade"), "websocket") {
+		if conn, ok := r.Context().Value(httpConnectionContextKey{}).(net.Conn); ok {
+			d.upgraded.Store(conn, struct{}{})
+			defer d.upgraded.Delete(conn)
+		}
 	}
-	d.connections[conn]++
-	d.mu.Unlock()
-	defer func() {
-		d.mu.Lock()
-		defer d.mu.Unlock()
-		d.connections[conn]--
-		if d.connections[conn] == 0 {
-			delete(d.connections, conn)
-		}
-		if d.done != nil && len(d.connections) == 0 {
-			close(d.done)
-		}
-	}()
+	d.mu.RUnlock()
 	d.handler.ServeHTTP(w, r)
 }
 
 func (d *httpAccountingDrain) Drain(ctx context.Context) error {
 	d.mu.Lock()
-	var connections []net.Conn
 	if d.done == nil {
 		d.done = make(chan struct{})
-		if len(d.connections) == 0 {
+		go func() {
+			d.upgraded.Range(func(key, _ any) bool {
+				_ = key.(net.Conn).Close()
+				return true
+			})
+			d.active.Wait()
 			close(d.done)
-		}
-		for conn := range d.connections {
-			if conn != nil {
-				connections = append(connections, conn)
-			}
-		}
+		}()
 	}
 	done := d.done
 	d.mu.Unlock()
-	for _, conn := range connections {
-		_ = conn.Close()
-	}
 	return common.WaitForShutdown(ctx, done)
 }
 
 type accountingShutdown struct {
 	drainHandlers, stopTasks func(context.Context) error
 	waitEmails, waitRefunds  func(context.Context) error
-	stopUpdater              context.CancelFunc
-	updaterDone              <-chan struct{}
 	flush                    func(context.Context) error
 }
 
@@ -365,7 +353,7 @@ type accountingShutdown struct {
 func shutdownAccounting(s accountingShutdown, producerTimeout, workerTimeout, persistTimeout time.Duration) error {
 	producers, cancelProducers := context.WithTimeout(context.Background(), producerTimeout)
 	var wg sync.WaitGroup
-	var tasksErr, emailsErr, refundsErr, updaterErr, flushErr error
+	var tasksErr, emailsErr, refundsErr, flushErr error
 	wg.Go(func() { tasksErr = s.stopTasks(producers) })
 	handlersErr := s.drainHandlers(producers)
 	wg.Wait()
@@ -374,10 +362,6 @@ func shutdownAccounting(s accountingShutdown, producerTimeout, workerTimeout, pe
 	workers, cancelWorkers := context.WithTimeout(context.Background(), workerTimeout)
 	wg.Go(func() { emailsErr = s.waitEmails(workers) })
 	wg.Go(func() { refundsErr = s.waitRefunds(workers) })
-	if s.stopUpdater != nil {
-		s.stopUpdater()
-		updaterErr = common.WaitForShutdown(workers, s.updaterDone)
-	}
 	wg.Wait()
 	cancelWorkers()
 
@@ -394,7 +378,7 @@ func shutdownAccounting(s accountingShutdown, producerTimeout, workerTimeout, pe
 	}{
 		{"HTTP handlers", handlersErr}, {"system tasks", tasksErr},
 		{"account emails", emailsErr}, {"billing refunds", refundsErr},
-		{"batch updater", updaterErr}, {"batch flush", flushErr},
+		{"batch flush", flushErr},
 	} {
 		if stage.err != nil {
 			errs = append(errs, fmt.Errorf("%s: %w", stage.name, stage.err))
@@ -460,6 +444,23 @@ func InitResources() error {
 	common.InitEnv()
 
 	logger.SetupLogger()
+
+	// Report legacy names only. Never log values or copy a node's environment
+	// into the settings shared by the cluster.
+	for _, legacy := range []struct{ env, option string }{
+		{"CHANNEL_TEST_FREQUENCY", "monitor_setting.auto_test_channel_minutes"},
+		{"CHANNEL_TEST_ENABLED", "monitor_setting.auto_test_channel_enabled"},
+		{"SMTP_STARTTLS_ENABLE", "SMTPStartTLSEnabled"},
+		{"SMTP_STARTTLS_ENABLED", "SMTPStartTLSEnabled"},
+		{"SMTP_INSECURE_SKIP_VERIFY", "SMTPInsecureSkipVerify"},
+		{"SMTP_TLS_INSECURE_SKIP_VERIFY", "SMTPInsecureSkipVerify"},
+		{"TASK_PLUGIN_ENABLED", "TaskPluginEnabled"},
+		{"GEMINI_SAFETY_SETTING", "gemini.safety_settings"},
+	} {
+		if os.Getenv(legacy.env) != "" {
+			logger.LogWarn(context.Background(), common.LogText("Environment variable %s is deprecated. Configure %s in the admin console.", legacy.env, legacy.option))
+		}
+	}
 
 	// Initialize model settings
 	ratio_setting.InitRatioSettings()
