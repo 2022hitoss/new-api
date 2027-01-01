@@ -594,3 +594,8 @@ The 3 commits upstream `main` already had after the tag are not included.
 - **Batched accounting** no longer uses `batch_update_receipts`. The table is
   not created any more; databases that already have it keep it unused.
 - **Locales**: 47 upstream keys and 183 downstream keys, no overlap.
+- **CI check name**: upstream split the frontend job into two shards, which report
+  as `<name> (1)` and `<name> (2)`. The `main` ruleset requires a check named exactly
+  `Frontend typecheck and test`, so the shards are now `Frontend shard` and the
+  downstream `frontend-result` job in `ci.yml` reports their combined result under
+  the required name. Keep that job when syncing `ci.yml`.
